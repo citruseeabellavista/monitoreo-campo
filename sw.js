@@ -2,7 +2,7 @@
  * Guarda los archivos propios en el dispositivo; las llamadas al sistema
  * (Google Apps Script) nunca pasan por acá. Para forzar una actualización en
  * todos los celulares, cambie el número de VERSION. */
-const VERSION = 'campo-v3.1';
+const VERSION = 'campo-v3.2';
 const BASICOS = ['./', './index.html', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {

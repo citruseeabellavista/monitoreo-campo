@@ -167,6 +167,9 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13.5px}
 .tg{min-width:56px;height:46px;border-radius:12px;border:2px solid var(--borde);background:#fff;font-size:15px;font-weight:700;color:#C5CCC8}
 .tg.on{background:var(--t600);border-color:var(--t600);color:#fff}
 .tg.big{min-width:100%;height:54px;font-size:15px;color:var(--g600)}.tg.big.on{color:#fff}
+.mnum{width:56px;height:46px;border-radius:12px;border:2px solid var(--borde);text-align:center;font-size:16px;font-weight:700;padding:0}
+.leyenda{margin:4px 0 10px;line-height:1.6}
+.mt .tg{min-width:56px}
 .stp{display:flex;align-items:center;gap:0;border:1px solid var(--borde);border-radius:12px;overflow:hidden;background:#fff}
 .stp button{width:50px;height:46px;border:0;background:var(--v50);font-size:22px;color:var(--v700);font-weight:700}
 .stp input{border:0;text-align:center;font-size:18px;font-weight:600;min-height:46px;border-radius:0;padding:0;width:100%;min-width:40px}
@@ -852,15 +855,33 @@ const FormPlanta = {
   vacio(vars) {
     const d = {};
     vars.forEach(function (v) {
-      d[v.ID] = v.Tipo === 'matriz' ? Array.apply(null, Array(Math.max(1, v.Columnas.length))).map(function () { return new Array((v.Reps || 5) + 1).join('0'); }) : 0;
+      const reps = v.Reps || 5;
+      d[v.ID] = v.Tipo === 'matriz' ? FormPlanta.cols(v).map(function (c) {
+        return c.t === 'm' ? new Array(reps + 1).join('0') : Array.apply(null, Array(reps)).map(function () { return c.t === 'n' ? 0 : ''; });
+      }) : v.Tipo === 'opcion' ? '' : 0;
     });
     return { datos: d, observaciones: '' };
+  },
+  // Columnas de una matriz. Si el celular tiene un catálogo viejo guardado (solo nombres), se tratan como marcas.
+  cols(v) { return v.Cols && v.Cols.length ? v.Cols : (v.Columnas && v.Columnas.length ? v.Columnas : ['']).map(function (n) { return { n: n, t: 'm' }; }); },
+  opciones(v) { return v.Opciones || []; },
+  ausentes(o) { return o.filter(function (x) { return /^(ausen\w*|no|ninguno|nada)$/i.test(String(x.l).trim()); }).map(function (x) { return x.c; }); },
+  // ¿Hay algo detectado? (una opción de tipo Ausencia / No / Ninguno no cuenta)
+  positivo(v, x) {
+    const self = this;
+    if (v.Tipo === 'matriz') return this.cols(v).some(function (c, i) {
+      const col = x[i]; if (!col) return false; const aus = c.t === 'op' ? self.ausentes(c.o) : [];
+      for (let k = 0; k < col.length; k++) { const y = col[k]; if (c.t === 'm' ? y === '1' : c.t === 'op' ? (y && aus.indexOf(y) < 0) : Number(y) > 0) return true; }
+      return false;
+    });
+    if (v.Tipo === 'opcion') return !!x && this.ausentes(this.opciones(v)).indexOf(x) < 0;
+    return Number(x) > 0;
   },
   completar(vars, datos) { const b = this.vacio(vars).datos; Object.keys(datos || {}).forEach(function (k) { if (k in b) b[k] = datos[k]; }); return b; },
   tg(on, attrs, off, cls) { return '<button type="button" class="tg ' + (cls || '') + (on ? ' on' : '') + '" ' + attrs + '>' + (on ? 'X' : off) + '</button>'; },
   critico(v, s) {
     const x = s.datos[v.ID];
-    return v.critica && (v.Tipo === 'matriz' ? x.some(function (c) { return c.indexOf('1') >= 0; }) : Number(x) > 0);
+    return v.critica && this.positivo(v, x);
   },
   info(v, plagas) { const p = plagas && v.PlagaID ? plagas[v.PlagaID] : null; return p && (p.Descripcion || p.ImagenURL || p.VideoURL) ? p : null; },
   titulo(v, s, plagas) {
@@ -873,12 +894,21 @@ const FormPlanta = {
     const self = this, x = s.datos[v.ID];
     let h = '';
     if (v.Tipo === 'matriz') {
-      const cols = v.Columnas.length ? v.Columnas : ['Presente'];
-      h = this.titulo(v, s, plagas) + '<table class="mt"><thead><tr><th></th>' + cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>';
+      const cols = this.cols(v);
+      h = this.titulo(v, s, plagas) + '<table class="mt"><thead><tr><th></th>' + cols.map(function (c) { return '<th>' + esc(c.n || 'Presente') + '</th>'; }).join('') + '</tr></thead><tbody>';
       for (let r = 0; r < (v.Reps || 5); r++) {
-        h += '<tr><td class="rl">R' + (r + 1) + '</td>' + cols.map(function (c, ci) { return '<td>' + self.tg(x[ci].charAt(r) === '1', 'data-m="' + esc(v.ID) + '" data-c="' + ci + '" data-r="' + r + '"', '–') + '</td>'; }).join('') + '</tr>';
+        h += '<tr><td class="rl">R' + (r + 1) + '</td>' + cols.map(function (c, ci) {
+          const a = 'data-' + (c.t === 'op' ? 'mo' : c.t === 'n' ? 'mn' : 'm') + '="' + esc(v.ID) + '" data-c="' + ci + '" data-r="' + r + '"';
+          if (c.t === 'm') return '<td>' + self.tg(x[ci].charAt(r) === '1', a, '–') + '</td>';
+          if (c.t === 'op') { const y = x[ci][r]; return '<td>' + self.tg(!!y, a, '–').replace('>X<', '>' + esc(y) + '<') + '</td>'; }
+          return '<td><input type="number" class="mnum" min="0" max="9999" inputmode="numeric" ' + a + ' value="' + (x[ci][r] || 0) + '"></td>';
+        }).join('') + '</tr>';
       }
       h += '</tbody></table>';
+      const leyenda = cols.filter(function (c) { return c.t === 'op'; }).map(function (c) { return '<b>' + esc(c.n) + ':</b> ' + c.o.map(function (o) { return esc(o.c) + ' = ' + esc(o.l); }).join(' · '); });
+      if (leyenda.length) h += '<div class="muted small leyenda">Toque una celda para cambiar de opción. ' + leyenda.join('<br>') + '</div>';
+    } else if (v.Tipo === 'opcion') {
+      h = this.titulo(v, s, plagas) + '<div class="chips">' + this.opciones(v).map(function (o) { return '<button type="button" class="chip' + (x === o.c ? ' on' : '') + '" data-op="' + esc(v.ID) + '" data-v="' + esc(o.c) + '">' + esc(o.l) + '</button>'; }).join('') + '</div><div class="muted small">Toque de nuevo para borrar la elección.</div>';
     } else if (v.Tipo === 'presencia') {
       h = this.titulo(v, s, plagas) + '<button type="button" class="tg big' + (x ? ' on' : '') + '" data-pres="' + esc(v.ID) + '">' + esc(v.Etiqueta) + ' · ' + (x ? 'SÍ' : 'No') + '</button>';
     } else if (v.Tipo === 'conteo') {
@@ -909,6 +939,13 @@ const FormPlanta = {
     const repintar = function (id) { const v = buscar(id); const nodo = $('[data-vb="' + id + '"]', el); if (nodo && v) nodo.outerHTML = self.bloque(v, s, plagas); aviso(); };
     el.innerHTML = this.html(s, vars, plagas); aviso();
     el.onclick = function (e) {
+      const mo = e.target.closest('[data-mo]'), op = e.target.closest('[data-op]');
+      if (mo) {
+        const v = buscar(mo.dataset.mo), c = self.cols(v)[+mo.dataset.c], r = +mo.dataset.r, arr = s.datos[v.ID][+mo.dataset.c];
+        const lista = [''].concat(c.o.map(function (o) { return o.c; })), sig = lista[(lista.indexOf(arr[r]) + 1) % lista.length];
+        arr[r] = sig; mo.classList.toggle('on', !!sig); mo.textContent = sig || '–'; aviso(); return;
+      }
+      if (op) { const id = op.dataset.op; s.datos[id] = s.datos[id] === op.dataset.v ? '' : op.dataset.v; repintar(id); return; }
       const m = e.target.closest('[data-m]'), pr = e.target.closest('[data-pres]'), sv = e.target.closest('[data-sev]'), st = e.target.closest('.stp button[data-d]'), inf = e.target.closest('[data-info]');
       if (m) {
         const a = s.datos[m.dataset.m][+m.dataset.c].split(''), r = +m.dataset.r; a[r] = a[r] === '1' ? '0' : '1'; s.datos[m.dataset.m][+m.dataset.c] = a.join('');
@@ -920,6 +957,7 @@ const FormPlanta = {
     };
     el.oninput = function (e) {
       const t = e.target;
+      if (t.matches('[data-mn]')) { s.datos[t.dataset.mn][+t.dataset.c][+t.dataset.r] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0)); return; }
       if (t.matches('.stp input')) s.datos[t.dataset.n] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0));
       else if (t.matches('[data-obs]')) s.observaciones = t.value;
     };
@@ -936,7 +974,11 @@ const FormPlanta = {
   },
   resumen(s) {
     let n = 0;
-    Object.keys(s.datos).forEach(function (k) { const x = s.datos[k]; if (Array.isArray(x)) x.forEach(function (c) { if (c.indexOf('1') >= 0) n++; }); else if (Number(x) > 0) n++; });
+    Object.keys(s.datos).forEach(function (k) {
+      const x = s.datos[k];
+      if (Array.isArray(x)) x.forEach(function (c) { for (let i = 0; i < c.length; i++) if (c[i] === '1' || (c[i] !== '0' && c[i] !== '' && c[i] !== 0)) { n++; break; } });
+      else if (x !== '' && Number(x) !== 0) n++;
+    });
     return n + (s.observaciones ? 1 : 0);
   }
 };
@@ -1680,7 +1722,7 @@ Vistas.protocolo = {
     box.innerHTML = this.vars.length ? '<table class="tbl"><thead><tr><th>Orden</th><th>Qué se mide</th><th>Cómo</th><th>Plaga vinculada</th><th>Estado</th><th></th></tr></thead><tbody>' +
       this.vars.map(function (v, i) {
         const baja = v.Activo !== 'SI', p = pl[v.PlagaID];
-        const det = v.Tipo === 'matriz' ? v.Reps + ' repeticiones' + (v.Columnas.length ? ' · ' + esc(v.Columnas.join(' / ')) : '') : v.Tipo === 'severidad' ? 'niveles 0 a ' + v.Escala : '';
+        const det = v.Tipo === 'matriz' ? v.Reps + ' repeticiones' + (v.Columnas.length ? ' · ' + esc((v.Cols || []).map(function (c) { return c.n + (c.t === 'n' ? ' (cantidad)' : c.t === 'op' ? ' (' + c.o.map(function (o) { return o.c; }).join('/') + ')' : ''); }).join(' / ')) : '') : v.Tipo === 'opcion' ? 'elegir: ' + esc((v.Opciones || []).map(function (o) { return o.l; }).join(' / ')) : v.Tipo === 'severidad' ? 'niveles 0 a ' + v.Escala : '';
         return '<tr' + (baja ? ' style="opacity:.55"' : '') + '><td class="nowrap"><button class="btn sm out" data-up="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button> <button class="btn sm out" data-dn="' + i + '"' + (i === self.vars.length - 1 ? ' disabled' : '') + '>↓</button></td>' +
           '<td><b>' + esc(v.Etiqueta) + '</b><div class="small muted">' + esc(v.Grupo) + '</div></td><td>' + tipoTxt[v.Tipo] + '<div class="small muted">' + det + '</div></td>' +
           '<td>' + (p ? esc(p.Nombre) + (p.Critica === 'SI' ? ' <span class="pill dan">⚠</span>' : '') : '<span class="muted small">–</span>') + '</td>' +
@@ -1703,22 +1745,23 @@ Vistas.protocolo = {
     });
   },
   form(v) {
-    const nuevo = !v, self = this, x = v || { Etiqueta: '', Grupo: '', Tipo: 'presencia', Reps: 5, Columnas: [], Escala: 3, PlagaID: '', Corto: '', Ayuda: '' };
+    const nuevo = !v, self = this, x = v || { Etiqueta: '', Grupo: '', Tipo: 'presencia', Reps: 5, ColSpec: '', Columnas: [], Escala: 3, PlagaID: '', Corto: '', Ayuda: '' };
     const c = UI.modal({ titulo: nuevo ? 'Nueva variable' : 'Editar variable', ancho: 'w', html:
       '<div class="fr"><div class="f"><label>Qué se mide *</label><input type="text" name="Etiqueta" maxlength="80" value="' + esc(x.Etiqueta) + '" placeholder="Ej.: Trips, HLB, Oídio"></div>' +
       '<div class="f"><label>Grupo (título en el formulario)</label><input type="text" name="Grupo" maxlength="40" value="' + esc(x.Grupo) + '" placeholder="Plagas, Enfermedades, Enemigos naturales"></div></div>' +
       '<div class="fr"><div class="f"><label>Cómo se mide *</label><select name="Tipo" id="vt">' +
-      [['presencia', 'Presencia: hay / no hay'], ['severidad', 'Severidad: nivel 0, 1, 2, 3…'], ['matriz', 'Marcas por repetición (como en cítricos)'], ['conteo', 'Conteo: cantidad']].map(function (t) { return '<option value="' + t[0] + '"' + (t[0] === x.Tipo ? ' selected' : '') + '>' + t[1] + '</option>'; }).join('') + '</select></div>' +
+      [['presencia', 'Presencia: hay / no hay'], ['severidad', 'Severidad: nivel 0, 1, 2, 3…'], ['matriz', 'Por rama / repetición (varias columnas)'], ['opcion', 'Elegir una opción (huevos, larvas, adultos…)'], ['conteo', 'Conteo: cantidad']].map(function (t) { return '<option value="' + t[0] + '"' + (t[0] === x.Tipo ? ' selected' : '') + '>' + t[1] + '</option>'; }).join('') + '</select></div>' +
       '<div class="f"><label>Plaga o enfermedad vinculada</label><select name="PlagaID">' + opcionesSel(this.plagas.filter(function (p) { return p.Activo === 'SI' || p.ID === x.PlagaID; }), x.PlagaID, 'Ninguna') + '</select><div class="ay">Si es crítica, se generan alertas.</div></div></div>' +
-      '<div class="fr" id="vm"><div class="f"><label>Repeticiones</label><input type="number" min="1" max="10" name="Reps" value="' + (x.Reps || 5) + '"></div><div class="f"><label>Columnas (separadas con coma)</label><input type="text" name="Columnas" value="' + esc((x.Columnas || []).join(', ')) + '" placeholder="Ninfa, Adulto"></div></div>' +
+      '<div class="fr" id="vm"><div class="f"><label>Repeticiones</label><input type="number" min="1" max="10" name="Reps" value="' + (x.Reps || 5) + '"></div><div class="f"><label>Columnas (una por línea)</label><textarea name="ColTxt" rows="4" placeholder="Ninfa: P=Presencia, A=Ausencia, H=Huevos&#10;Adulto: #&#10;Mina">' + esc((x.ColSpec || '').split('|').map(function (p) { return p.replace(':', ': '); }).join('\n')) + '</textarea><div class="ay">«Nombre» solo = marca X. «Nombre: #» = cantidad. «Nombre: P=Presencia, A=Ausencia» = elegir opción.</div></div></div>' +
+      '<div class="fr" id="vo"><div class="f"><label>Opciones (separadas con coma)</label><input type="text" name="OpTxt" maxlength="200" value="' + esc(x.Tipo === 'opcion' ? x.ColSpec : '') + '" placeholder="H=Huevos, L=Larvas, A=Adultos, No"><div class="ay">Código=Nombre. Las opciones llamadas Ausencia, Ausente, No o Ninguno no cuentan como presencia.</div></div><div></div></div>' +
       '<div class="fr" id="vs"><div class="f"><label>Nivel máximo de severidad</label><input type="number" min="1" max="5" name="Escala" value="' + (x.Escala || 3) + '"></div><div></div></div>' +
       '<div class="fr"><div class="f"><label>Nombre corto (mapas de calor)</label><input type="text" name="Corto" maxlength="8" value="' + esc(x.Corto) + '"></div><div class="f"><label>Ayuda para el monitoreador</label><input type="text" name="Ayuda" maxlength="300" value="' + esc(x.Ayuda) + '"></div></div>' +
       (v ? '<div class="banner warn small">Si el cultivo ya tiene datos cargados, no se puede cambiar «cómo se mide». Cree una variable nueva y dé de baja la anterior.</div>' : ''),
       botones: [{ txt: 'Cancelar' }, { txt: nuevo ? 'Agregar' : 'Guardar', cls: 'pri', cierra: false, fn: async function (cc) {
-        const d = leerForm(cc.body); d.Columnas = d.Columnas.split(',').map(function (s) { return s.trim(); }).filter(Boolean); d.CultivoID = self.cid; if (v) d.ID = v.ID;
+        const d = leerForm(cc.body); d.Columnas = d.Tipo === 'opcion' ? d.OpTxt : String(d.ColTxt || '').split(/\n/).map(function (l) { return l.trim().replace(/\s*:\s*/, ':'); }).filter(Boolean).join('|'); delete d.ColTxt; delete d.OpTxt; d.CultivoID = self.cid; if (v) d.ID = v.ID;
         try { await apiA('apiGuardar', 'variables', d); UI.toast('Guardado.', 'ok'); cc.cerrar(); self.cargar(); } catch (e) { falla(e); }
       } }] });
-    const ver = function () { const t = $('#vt', c.el).value; $('#vm', c.el).style.display = t === 'matriz' ? '' : 'none'; $('#vs', c.el).style.display = t === 'severidad' ? '' : 'none'; };
+    const ver = function () { const t = $('#vt', c.el).value; $('#vm', c.el).style.display = t === 'matriz' ? '' : 'none'; $('#vo', c.el).style.display = t === 'opcion' ? '' : 'none'; $('#vs', c.el).style.display = t === 'severidad' ? '' : 'none'; };
     $('#vt', c.el).onchange = ver; ver();
   },
   clonar() {

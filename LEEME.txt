@@ -13,3 +13,5 @@ Esta carpeta es la app que se instala en el celular y FUNCIONA SIN SEÑAL.
 Para actualizar: reemplace los archivos (conserve su config.js) y cambie
 VERSION en sw.js (campo-v3.1 -> campo-v2).
 Detalle completo: Guia de instalacion, seccion 3.6.
+
+v3.2: nueva pantalla de carga de cítricos. Suba index.html y sw.js a GitHub (reemplazar). Abra la app con señal una vez para descargar el protocolo nuevo; la cola sin conexión no cambia.
