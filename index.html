@@ -858,7 +858,7 @@ const FormPlanta = {
       const reps = v.Reps || 5;
       d[v.ID] = v.Tipo === 'matriz' ? FormPlanta.cols(v).map(function (c) {
         return c.t === 'm' ? new Array(reps + 1).join('0') : Array.apply(null, Array(reps)).map(function () { return c.t === 'n' ? 0 : ''; });
-      }) : v.Tipo === 'opcion' ? '' : 0;
+      }) : v.Tipo === 'multiple' ? [] : v.Tipo === 'opcion' ? '' : 0;
     });
     return { datos: d, observaciones: '' };
   },
@@ -874,6 +874,7 @@ const FormPlanta = {
       for (let k = 0; k < col.length; k++) { const y = col[k]; if (c.t === 'm' ? y === '1' : c.t === 'op' ? (y && aus.indexOf(y) < 0) : Number(y) > 0) return true; }
       return false;
     });
+    if (v.Tipo === 'multiple') { const au = this.ausentes(this.opciones(v)); return Array.isArray(x) && x.some(function (y) { return au.indexOf(y) < 0; }); }
     if (v.Tipo === 'opcion') return !!x && this.ausentes(this.opciones(v)).indexOf(x) < 0;
     return Number(x) > 0;
   },
@@ -907,6 +908,9 @@ const FormPlanta = {
       h += '</tbody></table>';
       const leyenda = cols.filter(function (c) { return c.t === 'op'; }).map(function (c) { return '<b>' + esc(c.n) + ':</b> ' + c.o.map(function (o) { return esc(o.c) + ' = ' + esc(o.l); }).join(' · '); });
       if (leyenda.length) h += '<div class="muted small leyenda">Toque una celda para cambiar de opción. ' + leyenda.join('<br>') + '</div>';
+    } else if (v.Tipo === 'multiple') {
+      const sel = Array.isArray(x) ? x : [];
+      h = this.titulo(v, s, plagas) + '<div class="chips">' + this.opciones(v).map(function (o) { return '<button type="button" class="chip' + (sel.indexOf(o.c) >= 0 ? ' on' : '') + '" data-mp="' + esc(v.ID) + '" data-v="' + esc(o.c) + '">' + esc(o.l) + '</button>'; }).join('') + '</div><div class="muted small">Puede marcar más de una. «' + esc(this.opciones(v).filter(function (o) { return /^(ausen\w*|no|ninguno|nada)$/i.test(String(o.l).trim()); }).map(function (o) { return o.l; }).join('/') || 'Ninguno') + '» borra las demás.</div>';
     } else if (v.Tipo === 'opcion') {
       h = this.titulo(v, s, plagas) + '<div class="chips">' + this.opciones(v).map(function (o) { return '<button type="button" class="chip' + (x === o.c ? ' on' : '') + '" data-op="' + esc(v.ID) + '" data-v="' + esc(o.c) + '">' + esc(o.l) + '</button>'; }).join('') + '</div><div class="muted small">Toque de nuevo para borrar la elección.</div>';
     } else if (v.Tipo === 'presencia') {
@@ -944,6 +948,13 @@ const FormPlanta = {
         const v = buscar(mo.dataset.mo), c = self.cols(v)[+mo.dataset.c], r = +mo.dataset.r, arr = s.datos[v.ID][+mo.dataset.c];
         const lista = [''].concat(c.o.map(function (o) { return o.c; })), sig = lista[(lista.indexOf(arr[r]) + 1) % lista.length];
         arr[r] = sig; mo.classList.toggle('on', !!sig); mo.textContent = sig || '–'; aviso(); return;
+      }
+      const mp = e.target.closest('[data-mp]');
+      if (mp) {
+        const id = mp.dataset.mp, cod = mp.dataset.v, v = buscar(id), au = self.ausentes(self.opciones(v));
+        let a = Array.isArray(s.datos[id]) ? s.datos[id].slice() : []; const k = a.indexOf(cod);
+        if (k >= 0) a.splice(k, 1); else if (au.indexOf(cod) >= 0) a = [cod]; else { a = a.filter(function (y) { return au.indexOf(y) < 0; }); a.push(cod); }
+        s.datos[id] = a; repintar(id); return;
       }
       if (op) { const id = op.dataset.op; s.datos[id] = s.datos[id] === op.dataset.v ? '' : op.dataset.v; repintar(id); return; }
       const m = e.target.closest('[data-m]'), pr = e.target.closest('[data-pres]'), sv = e.target.closest('[data-sev]'), st = e.target.closest('.stp button[data-d]'), inf = e.target.closest('[data-info]');
@@ -1718,11 +1729,11 @@ Vistas.protocolo = {
     const box = $('#pl'); if (!box || !this.cid) { if (box) box.innerHTML = UI.vacio('Primero cree un cultivo.'); return; }
     try { this.vars = await apiA('apiListar', 'variables', { cultivoId: this.cid }); } catch (e) { box.innerHTML = ''; return falla(e); }
     const self = this, pl = {}; this.plagas.forEach(function (p) { pl[p.ID] = p; });
-    const tipoTxt = { matriz: 'Marcas por repetición', presencia: 'Presencia (Sí/No)', conteo: 'Conteo', severidad: 'Severidad' };
+    const tipoTxt = { matriz: 'Por rama / repetición', opcion: 'Elegir una opción', multiple: 'Elegir varias opciones', presencia: 'Presencia (Sí/No)', conteo: 'Conteo', severidad: 'Severidad' };
     box.innerHTML = this.vars.length ? '<table class="tbl"><thead><tr><th>Orden</th><th>Qué se mide</th><th>Cómo</th><th>Plaga vinculada</th><th>Estado</th><th></th></tr></thead><tbody>' +
       this.vars.map(function (v, i) {
         const baja = v.Activo !== 'SI', p = pl[v.PlagaID];
-        const det = v.Tipo === 'matriz' ? v.Reps + ' repeticiones' + (v.Columnas.length ? ' · ' + esc((v.Cols || []).map(function (c) { return c.n + (c.t === 'n' ? ' (cantidad)' : c.t === 'op' ? ' (' + c.o.map(function (o) { return o.c; }).join('/') + ')' : ''); }).join(' / ')) : '') : v.Tipo === 'opcion' ? 'elegir: ' + esc((v.Opciones || []).map(function (o) { return o.l; }).join(' / ')) : v.Tipo === 'severidad' ? 'niveles 0 a ' + v.Escala : '';
+        const det = v.Tipo === 'matriz' ? v.Reps + ' repeticiones' + (v.Columnas.length ? ' · ' + esc((v.Cols || []).map(function (c) { return c.n + (c.t === 'n' ? ' (cantidad)' : c.t === 'op' ? ' (' + c.o.map(function (o) { return o.c; }).join('/') + ')' : ''); }).join(' / ')) : '') : (v.Tipo === 'opcion' || v.Tipo === 'multiple') ? (v.Tipo === 'multiple' ? 'varias a la vez: ' : 'elegir: ') + esc((v.Opciones || []).map(function (o) { return o.l; }).join(' / ')) : v.Tipo === 'severidad' ? 'niveles 0 a ' + v.Escala : '';
         return '<tr' + (baja ? ' style="opacity:.55"' : '') + '><td class="nowrap"><button class="btn sm out" data-up="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button> <button class="btn sm out" data-dn="' + i + '"' + (i === self.vars.length - 1 ? ' disabled' : '') + '>↓</button></td>' +
           '<td><b>' + esc(v.Etiqueta) + '</b><div class="small muted">' + esc(v.Grupo) + '</div></td><td>' + tipoTxt[v.Tipo] + '<div class="small muted">' + det + '</div></td>' +
           '<td>' + (p ? esc(p.Nombre) + (p.Critica === 'SI' ? ' <span class="pill dan">⚠</span>' : '') : '<span class="muted small">–</span>') + '</td>' +
@@ -1750,18 +1761,18 @@ Vistas.protocolo = {
       '<div class="fr"><div class="f"><label>Qué se mide *</label><input type="text" name="Etiqueta" maxlength="80" value="' + esc(x.Etiqueta) + '" placeholder="Ej.: Trips, HLB, Oídio"></div>' +
       '<div class="f"><label>Grupo (título en el formulario)</label><input type="text" name="Grupo" maxlength="40" value="' + esc(x.Grupo) + '" placeholder="Plagas, Enfermedades, Enemigos naturales"></div></div>' +
       '<div class="fr"><div class="f"><label>Cómo se mide *</label><select name="Tipo" id="vt">' +
-      [['presencia', 'Presencia: hay / no hay'], ['severidad', 'Severidad: nivel 0, 1, 2, 3…'], ['matriz', 'Por rama / repetición (varias columnas)'], ['opcion', 'Elegir una opción (huevos, larvas, adultos…)'], ['conteo', 'Conteo: cantidad']].map(function (t) { return '<option value="' + t[0] + '"' + (t[0] === x.Tipo ? ' selected' : '') + '>' + t[1] + '</option>'; }).join('') + '</select></div>' +
+      [['presencia', 'Presencia: hay / no hay'], ['severidad', 'Severidad: nivel 0, 1, 2, 3…'], ['matriz', 'Por rama / repetición (varias columnas)'], ['opcion', 'Elegir UNA opción'], ['multiple', 'Elegir VARIAS opciones a la vez (huevos, larvas, adultos…)'], ['conteo', 'Conteo: cantidad']].map(function (t) { return '<option value="' + t[0] + '"' + (t[0] === x.Tipo ? ' selected' : '') + '>' + t[1] + '</option>'; }).join('') + '</select></div>' +
       '<div class="f"><label>Plaga o enfermedad vinculada</label><select name="PlagaID">' + opcionesSel(this.plagas.filter(function (p) { return p.Activo === 'SI' || p.ID === x.PlagaID; }), x.PlagaID, 'Ninguna') + '</select><div class="ay">Si es crítica, se generan alertas.</div></div></div>' +
       '<div class="fr" id="vm"><div class="f"><label>Repeticiones</label><input type="number" min="1" max="10" name="Reps" value="' + (x.Reps || 5) + '"></div><div class="f"><label>Columnas (una por línea)</label><textarea name="ColTxt" rows="4" placeholder="Ninfa: P=Presencia, A=Ausencia, H=Huevos&#10;Adulto: #&#10;Mina">' + esc((x.ColSpec || '').split('|').map(function (p) { return p.replace(':', ': '); }).join('\n')) + '</textarea><div class="ay">«Nombre» solo = marca X. «Nombre: #» = cantidad. «Nombre: P=Presencia, A=Ausencia» = elegir opción.</div></div></div>' +
-      '<div class="fr" id="vo"><div class="f"><label>Opciones (separadas con coma)</label><input type="text" name="OpTxt" maxlength="200" value="' + esc(x.Tipo === 'opcion' ? x.ColSpec : '') + '" placeholder="H=Huevos, L=Larvas, A=Adultos, No"><div class="ay">Código=Nombre. Las opciones llamadas Ausencia, Ausente, No o Ninguno no cuentan como presencia.</div></div><div></div></div>' +
+      '<div class="fr" id="vo"><div class="f"><label>Opciones (separadas con coma)</label><input type="text" name="OpTxt" maxlength="200" value="' + esc(x.Tipo === 'opcion' || x.Tipo === 'multiple' ? x.ColSpec : '') + '" placeholder="H=Huevos, L=Larvas, A=Adultos, No"><div class="ay">Código=Nombre. Las opciones llamadas Ausencia, Ausente, No o Ninguno no cuentan como presencia.</div></div><div></div></div>' +
       '<div class="fr" id="vs"><div class="f"><label>Nivel máximo de severidad</label><input type="number" min="1" max="5" name="Escala" value="' + (x.Escala || 3) + '"></div><div></div></div>' +
       '<div class="fr"><div class="f"><label>Nombre corto (mapas de calor)</label><input type="text" name="Corto" maxlength="8" value="' + esc(x.Corto) + '"></div><div class="f"><label>Ayuda para el monitoreador</label><input type="text" name="Ayuda" maxlength="300" value="' + esc(x.Ayuda) + '"></div></div>' +
       (v ? '<div class="banner warn small">Si el cultivo ya tiene datos cargados, no se puede cambiar «cómo se mide». Cree una variable nueva y dé de baja la anterior.</div>' : ''),
       botones: [{ txt: 'Cancelar' }, { txt: nuevo ? 'Agregar' : 'Guardar', cls: 'pri', cierra: false, fn: async function (cc) {
-        const d = leerForm(cc.body); d.Columnas = d.Tipo === 'opcion' ? d.OpTxt : String(d.ColTxt || '').split(/\n/).map(function (l) { return l.trim().replace(/\s*:\s*/, ':'); }).filter(Boolean).join('|'); delete d.ColTxt; delete d.OpTxt; d.CultivoID = self.cid; if (v) d.ID = v.ID;
+        const d = leerForm(cc.body); d.Columnas = (d.Tipo === 'opcion' || d.Tipo === 'multiple') ? d.OpTxt : String(d.ColTxt || '').split(/\n/).map(function (l) { return l.trim().replace(/\s*:\s*/, ':'); }).filter(Boolean).join('|'); delete d.ColTxt; delete d.OpTxt; d.CultivoID = self.cid; if (v) d.ID = v.ID;
         try { await apiA('apiGuardar', 'variables', d); UI.toast('Guardado.', 'ok'); cc.cerrar(); self.cargar(); } catch (e) { falla(e); }
       } }] });
-    const ver = function () { const t = $('#vt', c.el).value; $('#vm', c.el).style.display = t === 'matriz' ? '' : 'none'; $('#vo', c.el).style.display = t === 'opcion' ? '' : 'none'; $('#vs', c.el).style.display = t === 'severidad' ? '' : 'none'; };
+    const ver = function () { const t = $('#vt', c.el).value; $('#vm', c.el).style.display = t === 'matriz' ? '' : 'none'; $('#vo', c.el).style.display = (t === 'opcion' || t === 'multiple') ? '' : 'none'; $('#vs', c.el).style.display = t === 'severidad' ? '' : 'none'; };
     $('#vt', c.el).onchange = ver; ver();
   },
   clonar() {
@@ -2065,8 +2076,33 @@ Vistas.sistema = {
 
 
 /* ======================== ARRANQUE DE LA APLICACIÓN ======================== */
+/* Control de versión: si el sistema (servidor) es más nuevo que el programa guardado en este celular,
+ * se avisa y se ofrece actualizar con un toque. No toca los datos pendientes de envío (están aparte). */
+const Version = {
+  actual: '3.3',
+  num: function (v) { return String(v || '0').split('.').map(function (x) { return parseInt(x, 10) || 0; }); },
+  mayor: function (a, b) { const x = this.num(a), y = this.num(b); for (let k = 0; k < 4; k++) { if ((x[k] || 0) !== (y[k] || 0)) return (x[k] || 0) > (y[k] || 0); } return false; },
+  revisar: function (i) {
+    if (!i || !i.version || !this.mayor(i.version, this.actual) || document.getElementById('verbar')) return;
+    const d = document.createElement('div'); d.id = 'verbar';
+    d.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;background:#FFF4E0;border-bottom:3px solid #C1541F;padding:10px 12px;font:600 14px Arial,sans-serif;color:#173C2A;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap';
+    d.innerHTML = '<span>🔄 Hay una versión nueva del sistema (' + esc(i.version) + ').</span><button type="button" style="background:#C1541F;color:#fff;border:0;border-radius:10px;padding:10px 16px;font:700 14px Arial">Actualizar ahora</button>';
+    d.querySelector('button').onclick = function () { Version.actualizar(); };
+    document.body.appendChild(d);
+  },
+  actualizar: function () {
+    if (!Red.enLinea()) { UI.toast('Conéctese a internet para actualizar.', 'bad'); return; }
+    const fin = function () { location.reload(); };
+    fetch(location.pathname, { cache: 'reload' }).then(function (r) {
+      if (!r.ok) throw new Error('red');
+      const sw = ('serviceWorker' in navigator) ? navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (x) { return x.unregister(); })); }) : Promise.resolve();
+      return sw.then(function () { return window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }) : null; });
+    }).then(fin, function () { UI.toast('No se pudo actualizar ahora. Intente de nuevo con mejor señal.', 'bad'); });
+  }
+};
+
 (function () {
-  if (Red.enLinea()) api('apiInfo').then(function (i) { window.__INST__ = i.institucion; Store.set('inta_inst', i.institucion); }).catch(function () { });
+  if (Red.enLinea()) api('apiInfo').then(function (i) { window.__INST__ = i.institucion; Store.set('inta_inst', i.institucion); Version.revisar(i); }).catch(function () { });
   else window.__INST__ = Store.get('inta_inst') || window.__INST__;
   Outbox.migrar();
   // La app de campo se instala y trabaja sin señal gracias al service worker.
