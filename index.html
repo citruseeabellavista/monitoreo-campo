@@ -332,7 +332,7 @@ const Catalogo = {
   // Con señal baja y guarda los lotes/monitoreadores; sin señal usa lo último descargado.
   async obtener() {
     if (Red.enLinea()) {
-      try { const c = await apiA('apiCatalogoCarga'); c.bajado = Date.now(); Store.set('inta_cat', JSON.stringify(c)); return c; }
+      try { const c = await apiA('apiCatalogoCarga', { multiple: true }); c.bajado = Date.now(); Store.set('inta_cat', JSON.stringify(c)); return c; }
       catch (e) { if (e.tipo !== 'red') throw e; }
     }
     let c = null; try { c = JSON.parse(Store.get('inta_cat') || 'null'); } catch (e) { }
@@ -1054,7 +1054,7 @@ Vistas.carga = {
   async selector() {
     const C = this.C, el = this.el; this.destruir();
     C.mon = null;
-    el.innerHTML = '<div class="hd"><div class="eyebrow">Cargar datos</div><h1>¿Qué lote va a monitorear?</h1><p class="lead">Elija quién monitorea, la fecha y el lote. Puede dejar el monitoreo abierto y volver cuando quiera.</p></div>' +
+    el.innerHTML = '<div class="hd"><div class="eyebrow">Cargar datos</div><h1>¿Qué lote va a monitorear?</h1><div class="muted small">App de campo v' + Version.actual + '</div><p class="lead">Elija quién monitorea, la fecha y el lote. Puede dejar el monitoreo abierto y volver cuando quiera.</p></div>' +
       '<div id="pendBanner"></div><div id="abiertos"></div><div class="card"><h3>1 · ¿Quién monitorea?</h3><div class="chips" id="cm"></div>' +
       '<div class="sep"></div><h3>2 · Fecha del monitoreo</h3><div style="max-width:220px"><input type="date" id="cf" value="' + C.fecha + '" max="' + C.cat.hoy + '"></div>' +
       '<div class="sep"></div><h3>3 · Lote</h3><div class="chips" id="cs"></div><div class="f" style="margin:10px 0"><input type="search" id="cb" placeholder="Buscar lote o productor…"></div><div class="grid g2" id="cl"></div></div>';
