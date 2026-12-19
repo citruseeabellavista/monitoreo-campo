@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#173C2A">
-<title>Monitoreo Fitosanitario</title><link rel="manifest" href="manifest.webmanifest">
+<title>Monitoreo Fitosanitario</title>
+<link rel="manifest" href="manifest.webmanifest">
 <link href="https://fonts.googleapis.com/css2?family=Bitter:wght@500;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
@@ -210,6 +211,8 @@ details.acc summary{cursor:pointer;font-weight:600;padding:8px 0}
 .brand{min-width:0;flex:0 1 auto}.brand-t{min-width:0;overflow:hidden}.brand-t .b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:640px){.brand-t{display:none}.netpill{padding:5px 9px;font-size:11px;margin-right:4px}}
 
+.scrow{display:flex;align-items:center;gap:10px;margin:8px 0;flex-wrap:wrap}
+.scrow .chip{min-width:110px;justify-content:center}
 </style>
 
 <script>
@@ -332,7 +335,7 @@ const Catalogo = {
   // Con señal baja y guarda los lotes/monitoreadores; sin señal usa lo último descargado.
   async obtener() {
     if (Red.enLinea()) {
-      try { const c = await apiA('apiCatalogoCarga', { multiple: true }); c.bajado = Date.now(); Store.set('inta_cat', JSON.stringify(c)); return c; }
+      try { const c = await apiA('apiCatalogoCarga', { multiple: true, v34: true }); c.bajado = Date.now(); Store.set('inta_cat', JSON.stringify(c)); return c; }
       catch (e) { if (e.tipo !== 'red') throw e; }
     }
     let c = null; try { c = JSON.parse(Store.get('inta_cat') || 'null'); } catch (e) { }
@@ -353,8 +356,10 @@ const MonLocal = {
   quitar: function (id) { const t = this.todo(); delete t[id]; Store.set(this.key, JSON.stringify(t)); },
   lista: function () { const t = this.todo(); return Object.keys(t).map(function (k) { return t[k]; }); },
   // Mismo cálculo que hace el servidor, para que ambos coincidan.
-  id: function (loteId, fecha) { return 'MON-' + fecha.replace(/-/g, '') + '-' + String(loteId).replace('LOT-', ''); }
+  id: function (loteId, fecha, tecnicaId) { return 'MON-' + fecha.replace(/-/g, '') + '-' + String(loteId).replace('LOT-', '') + (tecnicaId ? '-T' + String(tecnicaId).replace('CUL-', '') : ''); }
 };
+// ¿El monitoreo es de una técnica complementaria (RED…)? Cambia solo los textos: «registro» en lugar de «planta».
+function esTecnica(C, m) { return !!(C && C.cat && (C.cat.tecnicas || []).some(function (t) { return t.ID === m.CultivoID; })); }
 // Permite instalar la app de campo con un toque (Android/Chrome).
 window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); window.__instalar = e; });
 
@@ -548,7 +553,7 @@ const NAV = [
   { id: 'informes', txt: 'Informes', rol: 'admin' },
   { grupo: 'Administración', rol: 'admin', items: [
     { id: 'lotes', txt: 'Lotes y mapa' }, { id: 'sectores', txt: 'Sectores' }, { id: 'monitoreadores', txt: 'Monitoreadores' },
-    { id: 'cultivos', txt: 'Cultivos' }, { id: 'protocolo', txt: 'Protocolo de monitoreo' }, { id: 'plagas', txt: 'Plagas y enfermedades' },
+    { id: 'cultivos', txt: 'Cultivos' }, { id: 'protocolo', txt: 'Protocolo de monitoreo' }, { id: 'umbrales', txt: 'Umbrales de alerta' }, { id: 'plagas', txt: 'Plagas y enfermedades' },
     { id: 'usuarios', txt: 'Usuarios' }, { id: 'sistema', txt: 'Sistema, respaldos y bitácora', rol: 'superadmin' }] }
 ];
 const Nav = {
@@ -858,7 +863,7 @@ const FormPlanta = {
       const reps = v.Reps || 5;
       d[v.ID] = v.Tipo === 'matriz' ? FormPlanta.cols(v).map(function (c) {
         return c.t === 'm' ? new Array(reps + 1).join('0') : Array.apply(null, Array(reps)).map(function () { return c.t === 'n' ? 0 : ''; });
-      }) : v.Tipo === 'multiple' ? [] : v.Tipo === 'opcion' ? '' : 0;
+      }) : v.Tipo === 'multiple' ? [] : v.Tipo === 'opcion' ? '' : v.Tipo === 'accion' ? { o: '', f: '' } : v.Tipo === 'selconteo' ? {} : 0;
     });
     return { datos: d, observaciones: '' };
   },
@@ -876,6 +881,8 @@ const FormPlanta = {
     });
     if (v.Tipo === 'multiple') { const au = this.ausentes(this.opciones(v)); return Array.isArray(x) && x.some(function (y) { return au.indexOf(y) < 0; }); }
     if (v.Tipo === 'opcion') return !!x && this.ausentes(this.opciones(v)).indexOf(x) < 0;
+    if (v.Tipo === 'accion') return false;
+    if (v.Tipo === 'selconteo') return !!x && typeof x === 'object' && Object.keys(x).some(function (k) { return Number(x[k]) > 0; });
     return Number(x) > 0;
   },
   completar(vars, datos) { const b = this.vacio(vars).datos; Object.keys(datos || {}).forEach(function (k) { if (k in b) b[k] = datos[k]; }); return b; },
@@ -913,6 +920,17 @@ const FormPlanta = {
       h = this.titulo(v, s, plagas) + '<div class="chips">' + this.opciones(v).map(function (o) { return '<button type="button" class="chip' + (sel.indexOf(o.c) >= 0 ? ' on' : '') + '" data-mp="' + esc(v.ID) + '" data-v="' + esc(o.c) + '">' + esc(o.l) + '</button>'; }).join('') + '</div><div class="muted small">Puede marcar más de una. «' + esc(this.opciones(v).filter(function (o) { return /^(ausen\w*|no|ninguno|nada)$/i.test(String(o.l).trim()); }).map(function (o) { return o.l; }).join('/') || 'Ninguno') + '» borra las demás.</div>';
     } else if (v.Tipo === 'opcion') {
       h = this.titulo(v, s, plagas) + '<div class="chips">' + this.opciones(v).map(function (o) { return '<button type="button" class="chip' + (x === o.c ? ' on' : '') + '" data-op="' + esc(v.ID) + '" data-v="' + esc(o.c) + '">' + esc(o.l) + '</button>'; }).join('') + '</div><div class="muted small">Toque de nuevo para borrar la elección.</div>';
+    } else if (v.Tipo === 'accion') {
+      const o = x && x.o ? x.o : '', hizo = o && this.ausentes(this.opciones(v)).indexOf(o) < 0;
+      h = this.titulo(v, s, plagas) + '<div class="chips">' + this.opciones(v).map(function (q) { return '<button type="button" class="chip' + (o === q.c ? ' on' : '') + '" data-ac="' + esc(v.ID) + '" data-v="' + esc(q.c) + '">' + esc(q.l) + '</button>'; }).join('') + '</div>' +
+        (hizo ? '<div class="f" style="max-width:240px;margin-top:8px"><label>Fecha en que se hizo</label><input type="date" data-af="' + esc(v.ID) + '" value="' + esc(x.f || '') + '"></div>' : '');
+    } else if (v.Tipo === 'selconteo') {
+      const sel = x && typeof x === 'object' && !Array.isArray(x) ? x : {};
+      h = this.titulo(v, s, plagas) + this.opciones(v).filter(function (q) { return !/^(ausen\w*|no|ninguno|nada)$/i.test(String(q.l).trim()); }).map(function (q) {
+        const on = sel[q.c] !== undefined;
+        return '<div class="scrow"><button type="button" class="chip' + (on ? ' on' : '') + '" data-sc="' + esc(v.ID) + '" data-v="' + esc(q.c) + '">' + esc(q.l) + '</button>' +
+          (on ? '<div class="stp" style="width:170px"><button type="button" data-sd="-1" data-sid="' + esc(v.ID) + '" data-sv="' + esc(q.c) + '">−</button><input type="number" min="0" inputmode="numeric" data-sn="' + esc(v.ID) + '" data-sv="' + esc(q.c) + '" value="' + (Number(sel[q.c]) || 0) + '"><button type="button" data-sd="1" data-sid="' + esc(v.ID) + '" data-sv="' + esc(q.c) + '">+</button></div>' : '') + '</div>';
+      }).join('') + '<div class="muted small">Marque lo que encontró y anote cuántos. Si no encontró nada, no marque nada.</div>';
     } else if (v.Tipo === 'presencia') {
       h = this.titulo(v, s, plagas) + '<button type="button" class="tg big' + (x ? ' on' : '') + '" data-pres="' + esc(v.ID) + '">' + esc(v.Etiqueta) + ' · ' + (x ? 'SÍ' : 'No') + '</button>';
     } else if (v.Tipo === 'conteo') {
@@ -949,6 +967,23 @@ const FormPlanta = {
         const lista = [''].concat(c.o.map(function (o) { return o.c; })), sig = lista[(lista.indexOf(arr[r]) + 1) % lista.length];
         arr[r] = sig; mo.classList.toggle('on', !!sig); mo.textContent = sig || '–'; aviso(); return;
       }
+      const ac = e.target.closest('[data-ac]'), sc = e.target.closest('[data-sc]'), sd = e.target.closest('[data-sd]');
+      if (ac) {
+        const id = ac.dataset.ac, cod = ac.dataset.v, v = buscar(id), prev = s.datos[id] && s.datos[id].o ? s.datos[id] : { o: '', f: '' };
+        if (prev.o === cod) s.datos[id] = { o: '', f: '' };
+        else { const hizo = self.ausentes(self.opciones(v)).indexOf(cod) < 0; s.datos[id] = { o: cod, f: hizo ? (prev.f || hoyLocal()) : '' }; }
+        repintar(id); return;
+      }
+      if (sc) {
+        const id = sc.dataset.sc, cod = sc.dataset.v, cur = s.datos[id] && typeof s.datos[id] === 'object' && !Array.isArray(s.datos[id]) ? Object.assign({}, s.datos[id]) : {};
+        if (cur[cod] !== undefined) delete cur[cod]; else cur[cod] = 1;
+        s.datos[id] = cur; repintar(id); return;
+      }
+      if (sd) {
+        const id = sd.dataset.sid, cod = sd.dataset.sv, cur = Object.assign({}, s.datos[id] || {}), n = Math.max(0, Math.min(9999, (Number(cur[cod]) || 0) + parseInt(sd.dataset.sd, 10)));
+        if (n <= 0) delete cur[cod]; else cur[cod] = n;
+        s.datos[id] = cur; repintar(id); return;
+      }
       const mp = e.target.closest('[data-mp]');
       if (mp) {
         const id = mp.dataset.mp, cod = mp.dataset.v, v = buscar(id), au = self.ausentes(self.opciones(v));
@@ -969,7 +1004,9 @@ const FormPlanta = {
     el.oninput = function (e) {
       const t = e.target;
       if (t.matches('[data-mn]')) { s.datos[t.dataset.mn][+t.dataset.c][+t.dataset.r] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0)); return; }
-      if (t.matches('.stp input')) s.datos[t.dataset.n] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0));
+      if (t.matches('[data-sn]')) { const cur = Object.assign({}, s.datos[t.dataset.sn] || {}); cur[t.dataset.sv] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0)); s.datos[t.dataset.sn] = cur; return; }
+      if (t.matches('[data-af]')) { const cur = Object.assign({ o: '', f: '' }, s.datos[t.dataset.af] || {}); cur.f = /^\d{4}-\d{2}-\d{2}$/.test(t.value) ? t.value : ''; s.datos[t.dataset.af] = cur; return; }
+      if (t.matches('.stp input[data-n]')) s.datos[t.dataset.n] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0));
       else if (t.matches('[data-obs]')) s.observaciones = t.value;
     };
   },
@@ -988,6 +1025,7 @@ const FormPlanta = {
     Object.keys(s.datos).forEach(function (k) {
       const x = s.datos[k];
       if (Array.isArray(x)) x.forEach(function (c) { for (let i = 0; i < c.length; i++) if (c[i] === '1' || (c[i] !== '0' && c[i] !== '' && c[i] !== 0)) { n++; break; } });
+      else if (x && typeof x === 'object') { if ('o' in x ? !!x.o : Object.keys(x).some(function (q) { return Number(x[q]) > 0; })) n++; }
       else if (x !== '' && Number(x) !== 0) n++;
     });
     return n + (s.observaciones ? 1 : 0);
@@ -1057,7 +1095,7 @@ Vistas.carga = {
     el.innerHTML = '<div class="hd"><div class="eyebrow">Cargar datos</div><h1>¿Qué lote va a monitorear?</h1><div class="muted small">App de campo v' + Version.actual + '</div><p class="lead">Elija quién monitorea, la fecha y el lote. Puede dejar el monitoreo abierto y volver cuando quiera.</p></div>' +
       '<div id="pendBanner"></div><div id="abiertos"></div><div class="card"><h3>1 · ¿Quién monitorea?</h3><div class="chips" id="cm"></div>' +
       '<div class="sep"></div><h3>2 · Fecha del monitoreo</h3><div style="max-width:220px"><input type="date" id="cf" value="' + C.fecha + '" max="' + C.cat.hoy + '"></div>' +
-      '<div class="sep"></div><h3>3 · Lote</h3><div class="chips" id="cs"></div><div class="f" style="margin:10px 0"><input type="search" id="cb" placeholder="Buscar lote o productor…"></div><div class="grid g2" id="cl"></div></div>';
+      '<div id="ctec"></div><div class="sep"></div><h3>' + ((C.cat.tecnicas || []).length ? '4' : '3') + ' · Lote</h3><div class="chips" id="cs"></div><div class="f" style="margin:10px 0"><input type="search" id="cb" placeholder="Buscar lote o productor…"></div><div class="grid g2" id="cl"></div></div>';
     const prob = Outbox.problemas().filter(function (x) { return x.owner === App.ses.email; }).length, pend = Red.pendientes().length - prob;
     let bn = '';
     if (C.cat.sinConexion) bn += '<div class="banner warn"><b>📵 Sin conexión.</b> Usando los lotes descargados' + (C.cat.bajado ? ' el ' + fmtFechaHora(new Date(C.cat.bajado).toISOString().slice(0, 16)) : '') + '. Lo que cargue se guarda en este celular y se envía solo cuando vuelva la señal.</div>';
@@ -1081,15 +1119,22 @@ Vistas.carga = {
         return '<button class="lotecard" data-l="' + l.ID + '"><div class="ic">🌳</div><div><b>' + esc(l.Nombre) + '</b><div class="small muted">' + esc(l.CultivoNombre) + ' · ' + esc(l.SectorNombre) + (l.Productor ? ' · ' + esc(l.Productor) : '') + ' · ' + l.PlantasMonitoreo + ' plantas a monitorear' + (l.Latitud !== null ? ' · 📍' : '') + '</div></div></button>';
       }).join('') : '<div class="empty" style="grid-column:1/-1">No hay lotes para mostrar. Un administrador puede agregarlos en «Lotes y mapa».</div>';
     };
-    pintarMon(); pintarSec(); pintarLotes();
+    const pintarTec = function () {
+      const tecs = C.cat.tecnicas || [];
+      $('#ctec', el).innerHTML = tecs.length ? '<div class="sep"></div><h3>3 · ¿Qué se va a monitorear?</h3><div class="chips"><button class="chip' + (!C.tecnica ? ' on' : '') + '" data-t="">Monitoreo normal del cultivo</button>' +
+        tecs.map(function (t) { return '<button class="chip' + (C.tecnica === t.ID ? ' on' : '') + '" data-t="' + esc(t.ID) + '">' + esc(t.Nombre) + '</button>'; }).join('') + '</div>' +
+        (C.tecnica ? '<div class="muted small" style="margin-top:6px">Se registra la técnica elegida sobre el lote que toque abajo (un registro por lote y fecha).</div>' : '') : '';
+    };
+    pintarMon(); pintarSec(); pintarTec(); pintarLotes();
     el.onclick = async function (e) {
-      const m = e.target.closest('[data-m]'), s = e.target.closest('[data-s]'), l = e.target.closest('[data-l]');
+      const m = e.target.closest('[data-m]'), s = e.target.closest('[data-s]'), l = e.target.closest('[data-l]'), tq = e.target.closest('[data-t]');
+      if (tq && tq.closest('#ctec')) { C.tecnica = tq.dataset.t; pintarTec(); return; }
       if (m) { const i = C.monSel.indexOf(m.dataset.m); if (i >= 0) C.monSel.splice(i, 1); else C.monSel.push(m.dataset.m); pintarMon(); }
       else if (s) { C.sectorF = s.dataset.s; pintarSec(); pintarLotes(); }
       else if (l) {
         C.fecha = $('#cf', el).value || C.cat.hoy;
         l.disabled = true;
-        try { const mon = await Vistas.carga.iniciar(l.dataset.l, C.fecha, C.monSel); await Vistas.carga.abrir(mon.MonitoreoID, mon); }
+        try { const mon = await Vistas.carga.iniciar(l.dataset.l, C.fecha, C.monSel, C.tecnica || ''); await Vistas.carga.abrir(mon.MonitoreoID, mon); }
         catch (er) { falla(er); l.disabled = false; }
       }
     };
@@ -1110,10 +1155,10 @@ Vistas.carga = {
 
   /* ---------- Paso 2: grilla de plantas ---------- */
   // Con señal lo crea el servidor; sin señal se crea en el celular y se envía después.
-  async iniciar(loteId, fecha, monSel) {
+  async iniciar(loteId, fecha, monSel, tecnicaId) {
     const C = this.C;
     if (Red.enLinea()) {
-      try { return await apiA('apiIniciarMonitoreo', { loteId: loteId, fecha: fecha, monitoreadores: monSel }); }
+      try { return await apiA('apiIniciarMonitoreo', Object.assign({ loteId: loteId, fecha: fecha, monitoreadores: monSel }, tecnicaId ? { tecnicaId: tecnicaId } : {})); }
       catch (e) { if (e.tipo !== 'red') throw e; }
     }
     const lote = C.cat.lotes.filter(function (x) { return x.ID === loteId; })[0];
@@ -1122,14 +1167,16 @@ Vistas.carga = {
     if (fecha > hoy) throw { tipo: 'negocio', message: 'La fecha no puede ser futura.' };
     const viejo = new Date(new Date(hoy + 'T00:00:00').getTime() - (C.cat.diasAtras || 30) * 86400000), lim = viejo.getFullYear() + '-' + String(viejo.getMonth() + 1).padStart(2, '0') + '-' + String(viejo.getDate()).padStart(2, '0');
     if (fecha < lim) throw { tipo: 'negocio', message: 'Solo puede cargar monitoreos de los últimos ' + (C.cat.diasAtras || 30) + ' días.' };
-    const id = MonLocal.id(lote.ID, fecha), previo = MonLocal.leer(id) || (Snap.leer(id) || {}).monitoreo;
+    const tec = tecnicaId ? (C.cat.tecnicas || []).filter(function (x) { return x.ID === tecnicaId; })[0] : null;
+    if (tecnicaId && !tec) throw { tipo: 'negocio', message: 'La técnica elegida no está en el celular. Conéctese una vez a internet y vuelva a abrir «Cargar datos».' };
+    const id = MonLocal.id(lote.ID, fecha, tecnicaId), previo = MonLocal.leer(id) || (Snap.leer(id) || {}).monitoreo;
     if (previo) return previo;
     const nombres = monSel.map(function (i) { const m = C.cat.monitoreadores.filter(function (x) { return x.ID === i; })[0]; return m ? m.Nombre : ''; }).filter(Boolean);
-    const mon = { MonitoreoID: id, LoteID: lote.ID, LoteNombre: lote.Nombre, SectorID: lote.SectorID, SectorNombre: lote.SectorNombre, CultivoID: lote.CultivoID, CultivoNombre: lote.CultivoNombre, Fecha: fecha, Estado: 'Abierto',
-      Monitoreadores: (nombres.length ? nombres : [App.ses.nombre]).join(' / '), Productor: lote.Productor, PlantasLote: lote.Plantas, PlantasPrevistas: lote.PlantasMonitoreo,
+    const mon = { MonitoreoID: id, LoteID: lote.ID, LoteNombre: lote.Nombre, SectorID: lote.SectorID, SectorNombre: lote.SectorNombre, CultivoID: tec ? tec.ID : lote.CultivoID, CultivoNombre: tec ? tec.Nombre : lote.CultivoNombre, Fecha: fecha, Estado: 'Abierto',
+      Monitoreadores: (nombres.length ? nombres : [App.ses.nombre]).join(' / '), Productor: lote.Productor, PlantasLote: lote.Plantas, PlantasPrevistas: tec ? (tec.PlantasPorDefecto || 1) : lote.PlantasMonitoreo,
       TrampaDC: false, CantTrampasDC: 0, TrampaEN: false, TrampaENTipos: '', ObsLote: '', ObsVisual: '', Aranas_Visual: 0, Coccinelidos_Visual: 0, AcaroPred_Visual: 0, Crisopa_Visual: 0,
       ObsGolpeteo: '', Aranas_Golpeteo: 0, Coccinelidos_Golpeteo: 0, AcaroPred_Golpeteo: 0, Crisopa_Golpeteo: 0,
-      local: true, inicio: { loteId: lote.ID, fecha: fecha, monitoreadores: monSel.slice() }, creado: Date.now() };
+      local: true, inicio: Object.assign({ loteId: lote.ID, fecha: fecha, monitoreadores: monSel.slice() }, tecnicaId ? { tecnicaId: tecnicaId } : {}), creado: Date.now() };
     MonLocal.guardar(mon);
     return mon;
   },
@@ -1178,7 +1225,7 @@ Vistas.carga = {
       '<button class="btn sm sec" id="dg">📌 Datos generales</button><button class="btn sm out" id="act">↻ Actualizar</button></div>' +
       (aviso ? '<div class="banner ok">' + aviso + '</div>' : '') +
       (m.local ? '<div class="banner warn">📵 Este monitoreo se inició sin señal: todavía está solo en este celular y se creará en el sistema al enviar la primera planta.</div>' : (!Red.enLinea() ? '<div class="banner warn">📵 Sin conexión: puede seguir cargando. Se envía solo cuando vuelva la señal.</div>' : '')) +
-      '<div class="card"><div class="row"><b>' + hechasN + ' de ' + total + ' plantas cargadas</b><span class="muted small right">Monitorean: ' + esc(m.Monitoreadores) + '</span></div>' +
+      '<div class="card"><div class="row"><b>' + hechasN + ' de ' + total + (esTecnica(C, m) ? ' registro(s) cargado(s)' : ' plantas cargadas') + '</b><span class="muted small right">Monitorean: ' + esc(m.Monitoreadores) + '</span></div>' +
       '<div class="prog" style="margin:10px 0 14px"><i style="width:' + pct + '%"></i></div>' +
       '<p class="small muted" style="margin:0 0 12px">Toque una planta para cargarla. Las verdes ya fueron cargadas (por usted o por otra persona) y no se pueden volver a editar: si hay un error, un administrador la corrige.</p>' +
       '<div class="ptiles">' + tiles + '<button class="ptile" id="otra" style="font-size:13px;font-family:Inter,sans-serif">+ otra<br>planta</button></div></div>';
@@ -1205,7 +1252,7 @@ Vistas.carga = {
     C.sel = n; this.destruir();
     const vars = cul.variables, plagas = {}; (C.cat.plagas || []).forEach(function (p) { plagas[p.ID] = p; });
     const s = FormPlanta.vacio(vars);
-    el.innerHTML = '<div class="hd-row"><button class="btn sm out" id="atras">← Volver a las plantas</button><div style="flex:1"><div class="eyebrow">' + esc(m.LoteNombre) + ' · ' + fmtFecha(m.Fecha) + '</div><h1 style="margin:0">Planta ' + n + '</h1></div></div>' +
+    el.innerHTML = '<div class="hd-row"><button class="btn sm out" id="atras">← Volver a las plantas</button><div style="flex:1"><div class="eyebrow">' + esc(m.LoteNombre) + ' · ' + fmtFecha(m.Fecha) + (esTecnica(C, m) ? ' · ' + esc(m.CultivoNombre) : '') + '</div><h1 style="margin:0">' + (esTecnica(C, m) ? 'Registro del lote' : 'Planta ' + n) + '</h1></div></div>' +
       '<div class="card"><div id="fp"></div><div class="savebar"><button class="btn sec lg" id="sinnov">✔ Sin novedad</button><button class="btn pri lg" id="guardar">Guardar planta →</button></div></div>';
     const fp = $('#fp', el); FormPlanta.montar(fp, s, vars, plagas);
     $('#atras', el).onclick = async function () {
@@ -1295,6 +1342,7 @@ Vistas.monitoreos = {
         '<div class="row" style="margin-bottom:12px"><button class="btn sm sec" id="dgb">📌 Datos generales</button>' +
         (abierto ? '<button class="btn sm pri" id="cerrar">Cerrar y enviar informe</button>' : '<button class="btn sm out" id="reabrir">Reabrir</button>' + (m.InformeID ? '<button class="btn sm sec" id="infor">⬇ Descargar informe</button>' : '')) + '</div>' +
         (m.Estado === 'Cerrado' ? '<p class="small muted">Cerrado por ' + esc(m.CerradoPor) + ' el ' + fmtFechaHora(m.FechaCierre) + (m.InformeEnviadoA ? ' · informe enviado a ' + esc(m.InformeEnviadoA) : '') + '</p>' : '') +
+        Semaforo.cuadro(r.resumen) +
         '<h4>Plantas cargadas (' + r.registros.length + ' de ' + m.PlantasPrevistas + ')</h4>' +
         (r.registros.length ? '<div class="tw"><table class="tbl"><thead><tr><th>Planta</th><th>Cargada por</th><th>Fecha y hora</th><th>Corrección</th><th></th></tr></thead><tbody>' +
           r.registros.map(function (g) {
@@ -1342,7 +1390,7 @@ Vistas.monitoreos = {
         try {
           const r = await apiA('apiCerrarMonitoreo', m.MonitoreoID, correo);
           cc.body.innerHTML = '<div class="center"><div style="font-size:42px">✅</div><h3>Monitoreo cerrado</h3><p>' + (r.enviado ? 'Informe enviado a <b>' + esc(r.enviado) + '</b>.' : 'Informe generado.') + '<br><span class="muted small">Guardado en Drive (Informes / año / mes).</span></p>' +
-            (r.aviso ? '<div class="banner warn">' + esc(r.aviso) + '</div>' : '') + '<div class="row" style="justify-content:center"><button class="btn sec" id="bj">⬇ Descargar informe</button><button class="btn pri" id="bok">Listo</button></div></div>';
+            (r.aviso ? '<div class="banner warn">' + esc(r.aviso) + '</div>' : '') + (r.umbrales ? '<div class="banner bad"><b>' + r.umbrales + '</b> indicador(es) superaron un umbral naranja o rojo: quedaron en «Alertas» y se avisó por correo.</div>' : '') + '<div class="row" style="justify-content:center"><button class="btn sec" id="bj">⬇ Descargar informe</button><button class="btn pri" id="bok">Listo</button></div></div>';
           cc.q('#bj').onclick = function () { bajarArchivo(r.informeId); }; cc.q('#bok').onclick = function () { cc.cerrar(); alTerminar(); Vistas.monitoreos.cargar(); };
         } catch (e) { falla(e); cc.cerrar(); }
       } }] });
@@ -1442,7 +1490,7 @@ Vistas.lotes = {
     const ctl = UI.modal({ titulo: nuevo ? 'Nuevo lote' : 'Editar lote', ancho: 'xw', html:
       '<div class="fr"><div class="f"><label>Nombre del lote *</label><input type="text" name="Nombre" value="' + esc(v.Nombre) + '" maxlength="100"></div>' +
       '<div class="f"><label>Sector *</label><select name="SectorID">' + opcionesSel(this.sectores.filter(function (s) { return s.Activo === 'SI' || s.ID === v.SectorID; }), v.SectorID, 'Elegir sector…') + '</select></div></div>' +
-      '<div class="fr"><div class="f"><label>Cultivo *</label><select name="CultivoID">' + opcionesSel(this.cultivos.filter(function (c) { return c.Activo === 'SI' || c.ID === v.CultivoID; }), v.CultivoID, 'Elegir cultivo…') + '</select></div><div></div></div>' +
+      '<div class="fr"><div class="f"><label>Cultivo *</label><select name="CultivoID">' + opcionesSel(this.cultivos.filter(function (c) { return (c.Activo === 'SI' && c.Perfil !== 'tecnica') || c.ID === v.CultivoID; }), v.CultivoID, 'Elegir cultivo…') + '</select></div><div></div></div>' +
       '<div class="fr3"><div class="f"><label>Productor</label><input type="text" name="Productor" value="' + esc(v.Productor) + '"></div>' +
       '<div class="f"><label>Plantas del lote</label><input type="number" min="0" inputmode="numeric" name="Plantas" value="' + v.Plantas + '"></div>' +
       '<div class="f"><label>Plantas a monitorear</label><input type="number" min="1" max="500" inputmode="numeric" name="PlantasMonitoreo" value="' + v.PlantasMonitoreo + '"></div></div>' +
@@ -1674,12 +1722,12 @@ Vistas.cultivos = crearVistaCatalogo('cultivos', {
   ayuda: 'Cada cultivo (cítricos, pimiento, tomate…) tiene su propio protocolo: lo que se mide en cada planta. Para sumar un cultivo nuevo, créelo y cópiele el protocolo de otro.',
   avisoBaja: 'Sus lotes dejan de aparecer para cargar; el historial se conserva.',
   cols: [{ k: 'Nombre', t: 'Cultivo', f: function (x) { return '<b>' + esc(x.Nombre) + '</b>'; } },
-    { k: 'Perfil', t: 'Tipo', f: function (x) { return x.Perfil === 'horticola' ? 'Hortícola' : 'Árboles / frutales'; } },
+    { k: 'Perfil', t: 'Tipo', f: function (x) { return x.Perfil === 'horticola' ? 'Hortícola' : x.Perfil === 'tecnica' ? 'Técnica complementaria' : 'Árboles / frutales'; } },
     { k: 'PlantasPorDefecto', t: 'Plantas a monitorear' }, { k: 'variables', t: 'Variables del protocolo' }],
   vacio: function () { return { Nombre: '', Perfil: 'arbol', PlantasPorDefecto: 10 }; },
   campos: function (v) {
     return '<div class="f"><label>Nombre del cultivo *</label><input type="text" name="Nombre" maxlength="60" value="' + esc(v.Nombre) + '" placeholder="Ej.: Pimiento, Limón, Frutilla"></div>' +
-      '<div class="fr"><div class="f"><label>Tipo</label><select name="Perfil"><option value="arbol"' + (v.Perfil === 'arbol' ? ' selected' : '') + '>Árboles / frutales</option><option value="horticola"' + (v.Perfil === 'horticola' ? ' selected' : '') + '>Hortícola</option></select></div>' +
+      '<div class="fr"><div class="f"><label>Tipo</label><select name="Perfil"><option value="arbol"' + (v.Perfil === 'arbol' ? ' selected' : '') + '>Árboles / frutales</option><option value="horticola"' + (v.Perfil === 'horticola' ? ' selected' : '') + '>Hortícola</option><option value="tecnica"' + (v.Perfil === 'tecnica' ? ' selected' : '') + '>Técnica complementaria (ej.: RED sobre malezas)</option></select></div>' +
       '<div class="f"><label>Plantas a monitorear por lote</label><input type="number" min="1" max="500" name="PlantasPorDefecto" value="' + v.PlantasPorDefecto + '"></div></div>';
   },
   extra: [{ id: 'prot', txt: 'Protocolo', fn: function (x) { Nav.ir('protocolo', { cultivoId: x.ID }); } }]
@@ -1729,11 +1777,11 @@ Vistas.protocolo = {
     const box = $('#pl'); if (!box || !this.cid) { if (box) box.innerHTML = UI.vacio('Primero cree un cultivo.'); return; }
     try { this.vars = await apiA('apiListar', 'variables', { cultivoId: this.cid }); } catch (e) { box.innerHTML = ''; return falla(e); }
     const self = this, pl = {}; this.plagas.forEach(function (p) { pl[p.ID] = p; });
-    const tipoTxt = { matriz: 'Por rama / repetición', opcion: 'Elegir una opción', multiple: 'Elegir varias opciones', presencia: 'Presencia (Sí/No)', conteo: 'Conteo', severidad: 'Severidad' };
+    const tipoTxt = { matriz: 'Por rama / repetición', opcion: 'Elegir una opción', multiple: 'Elegir varias opciones', accion: 'Acción con fecha', selconteo: 'Elegir y contar cada una', presencia: 'Presencia (Sí/No)', conteo: 'Conteo', severidad: 'Severidad' };
     box.innerHTML = this.vars.length ? '<table class="tbl"><thead><tr><th>Orden</th><th>Qué se mide</th><th>Cómo</th><th>Plaga vinculada</th><th>Estado</th><th></th></tr></thead><tbody>' +
       this.vars.map(function (v, i) {
         const baja = v.Activo !== 'SI', p = pl[v.PlagaID];
-        const det = v.Tipo === 'matriz' ? v.Reps + ' repeticiones' + (v.Columnas.length ? ' · ' + esc((v.Cols || []).map(function (c) { return c.n + (c.t === 'n' ? ' (cantidad)' : c.t === 'op' ? ' (' + c.o.map(function (o) { return o.c; }).join('/') + ')' : ''); }).join(' / ')) : '') : (v.Tipo === 'opcion' || v.Tipo === 'multiple') ? (v.Tipo === 'multiple' ? 'varias a la vez: ' : 'elegir: ') + esc((v.Opciones || []).map(function (o) { return o.l; }).join(' / ')) : v.Tipo === 'severidad' ? 'niveles 0 a ' + v.Escala : '';
+        const det = v.Tipo === 'matriz' ? v.Reps + ' repeticiones' + (v.Columnas.length ? ' · ' + esc((v.Cols || []).map(function (c) { return c.n + (c.t === 'n' ? ' (cantidad)' : c.t === 'op' ? ' (' + c.o.map(function (o) { return o.c; }).join('/') + ')' : ''); }).join(' / ')) : '') : (v.Tipo === 'opcion' || v.Tipo === 'multiple' || v.Tipo === 'accion' || v.Tipo === 'selconteo') ? (v.Tipo === 'multiple' ? 'varias a la vez: ' : v.Tipo === 'selconteo' ? 'elegir y contar: ' : v.Tipo === 'accion' ? 'opción + fecha: ' : 'elegir: ') + esc((v.Opciones || []).map(function (o) { return o.l; }).join(' / ')) : v.Tipo === 'severidad' ? 'niveles 0 a ' + v.Escala : '';
         return '<tr' + (baja ? ' style="opacity:.55"' : '') + '><td class="nowrap"><button class="btn sm out" data-up="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button> <button class="btn sm out" data-dn="' + i + '"' + (i === self.vars.length - 1 ? ' disabled' : '') + '>↓</button></td>' +
           '<td><b>' + esc(v.Etiqueta) + '</b><div class="small muted">' + esc(v.Grupo) + '</div></td><td>' + tipoTxt[v.Tipo] + '<div class="small muted">' + det + '</div></td>' +
           '<td>' + (p ? esc(p.Nombre) + (p.Critica === 'SI' ? ' <span class="pill dan">⚠</span>' : '') : '<span class="muted small">–</span>') + '</td>' +
@@ -1761,18 +1809,18 @@ Vistas.protocolo = {
       '<div class="fr"><div class="f"><label>Qué se mide *</label><input type="text" name="Etiqueta" maxlength="80" value="' + esc(x.Etiqueta) + '" placeholder="Ej.: Trips, HLB, Oídio"></div>' +
       '<div class="f"><label>Grupo (título en el formulario)</label><input type="text" name="Grupo" maxlength="40" value="' + esc(x.Grupo) + '" placeholder="Plagas, Enfermedades, Enemigos naturales"></div></div>' +
       '<div class="fr"><div class="f"><label>Cómo se mide *</label><select name="Tipo" id="vt">' +
-      [['presencia', 'Presencia: hay / no hay'], ['severidad', 'Severidad: nivel 0, 1, 2, 3…'], ['matriz', 'Por rama / repetición (varias columnas)'], ['opcion', 'Elegir UNA opción'], ['multiple', 'Elegir VARIAS opciones a la vez (huevos, larvas, adultos…)'], ['conteo', 'Conteo: cantidad']].map(function (t) { return '<option value="' + t[0] + '"' + (t[0] === x.Tipo ? ' selected' : '') + '>' + t[1] + '</option>'; }).join('') + '</select></div>' +
+      [['presencia', 'Presencia: hay / no hay'], ['severidad', 'Severidad: nivel 0, 1, 2, 3…'], ['matriz', 'Por rama / repetición (varias columnas)'], ['opcion', 'Elegir UNA opción'], ['multiple', 'Elegir VARIAS opciones a la vez (huevos, larvas, adultos…)'], ['selconteo', 'Elegir VARIAS y CONTAR cada una (ninfas, adultos…)'], ['accion', 'Acción con fecha (Sí/No o especie + fecha)'], ['conteo', 'Conteo: cantidad']].map(function (t) { return '<option value="' + t[0] + '"' + (t[0] === x.Tipo ? ' selected' : '') + '>' + t[1] + '</option>'; }).join('') + '</select></div>' +
       '<div class="f"><label>Plaga o enfermedad vinculada</label><select name="PlagaID">' + opcionesSel(this.plagas.filter(function (p) { return p.Activo === 'SI' || p.ID === x.PlagaID; }), x.PlagaID, 'Ninguna') + '</select><div class="ay">Si es crítica, se generan alertas.</div></div></div>' +
       '<div class="fr" id="vm"><div class="f"><label>Repeticiones</label><input type="number" min="1" max="10" name="Reps" value="' + (x.Reps || 5) + '"></div><div class="f"><label>Columnas (una por línea)</label><textarea name="ColTxt" rows="4" placeholder="Ninfa: P=Presencia, A=Ausencia, H=Huevos&#10;Adulto: #&#10;Mina">' + esc((x.ColSpec || '').split('|').map(function (p) { return p.replace(':', ': '); }).join('\n')) + '</textarea><div class="ay">«Nombre» solo = marca X. «Nombre: #» = cantidad. «Nombre: P=Presencia, A=Ausencia» = elegir opción.</div></div></div>' +
-      '<div class="fr" id="vo"><div class="f"><label>Opciones (separadas con coma)</label><input type="text" name="OpTxt" maxlength="200" value="' + esc(x.Tipo === 'opcion' || x.Tipo === 'multiple' ? x.ColSpec : '') + '" placeholder="H=Huevos, L=Larvas, A=Adultos, No"><div class="ay">Código=Nombre. Las opciones llamadas Ausencia, Ausente, No o Ninguno no cuentan como presencia.</div></div><div></div></div>' +
+      '<div class="fr" id="vo"><div class="f"><label>Opciones (separadas con coma)</label><input type="text" name="OpTxt" maxlength="200" value="' + esc(['opcion', 'multiple', 'accion', 'selconteo'].indexOf(x.Tipo) >= 0 ? x.ColSpec : '') + '" placeholder="H=Huevos, L=Larvas, A=Adultos, No"><div class="ay">Código=Nombre. Las opciones llamadas Ausencia, Ausente, No o Ninguno no cuentan como presencia. En «Acción con fecha», cada opción distinta de «No» pide la fecha (ej.: S=Sí, No · o: So=Sorgo, Av=Avena, Ce=Cola de elefante, Ot=Otros, No).</div></div><div></div></div>' +
       '<div class="fr" id="vs"><div class="f"><label>Nivel máximo de severidad</label><input type="number" min="1" max="5" name="Escala" value="' + (x.Escala || 3) + '"></div><div></div></div>' +
       '<div class="fr"><div class="f"><label>Nombre corto (mapas de calor)</label><input type="text" name="Corto" maxlength="8" value="' + esc(x.Corto) + '"></div><div class="f"><label>Ayuda para el monitoreador</label><input type="text" name="Ayuda" maxlength="300" value="' + esc(x.Ayuda) + '"></div></div>' +
       (v ? '<div class="banner warn small">Si el cultivo ya tiene datos cargados, no se puede cambiar «cómo se mide». Cree una variable nueva y dé de baja la anterior.</div>' : ''),
       botones: [{ txt: 'Cancelar' }, { txt: nuevo ? 'Agregar' : 'Guardar', cls: 'pri', cierra: false, fn: async function (cc) {
-        const d = leerForm(cc.body); d.Columnas = (d.Tipo === 'opcion' || d.Tipo === 'multiple') ? d.OpTxt : String(d.ColTxt || '').split(/\n/).map(function (l) { return l.trim().replace(/\s*:\s*/, ':'); }).filter(Boolean).join('|'); delete d.ColTxt; delete d.OpTxt; d.CultivoID = self.cid; if (v) d.ID = v.ID;
+        const d = leerForm(cc.body); d.Columnas = ['opcion', 'multiple', 'accion', 'selconteo'].indexOf(d.Tipo) >= 0 ? d.OpTxt : String(d.ColTxt || '').split(/\n/).map(function (l) { return l.trim().replace(/\s*:\s*/, ':'); }).filter(Boolean).join('|'); delete d.ColTxt; delete d.OpTxt; d.CultivoID = self.cid; if (v) d.ID = v.ID;
         try { await apiA('apiGuardar', 'variables', d); UI.toast('Guardado.', 'ok'); cc.cerrar(); self.cargar(); } catch (e) { falla(e); }
       } }] });
-    const ver = function () { const t = $('#vt', c.el).value; $('#vm', c.el).style.display = t === 'matriz' ? '' : 'none'; $('#vo', c.el).style.display = (t === 'opcion' || t === 'multiple') ? '' : 'none'; $('#vs', c.el).style.display = t === 'severidad' ? '' : 'none'; };
+    const ver = function () { const t = $('#vt', c.el).value; $('#vm', c.el).style.display = t === 'matriz' ? '' : 'none'; $('#vo', c.el).style.display = ['opcion', 'multiple', 'accion', 'selconteo'].indexOf(t) >= 0 ? '' : 'none'; $('#vs', c.el).style.display = t === 'severidad' ? '' : 'none'; };
     $('#vt', c.el).onchange = ver; ver();
   },
   clonar() {
@@ -1807,6 +1855,66 @@ Vistas.alertas = {
       b.onclick = function () {
         UI.modal({ titulo: 'Marcar alerta como atendida', html: '<div class="f"><label>¿Qué se hizo? (opcional)</label><textarea name="nota" maxlength="300" placeholder="Ej.: se tomó muestra y se envió al laboratorio"></textarea></div>',
           botones: [{ txt: 'Cancelar' }, { txt: 'Guardar', cls: 'pri', cierra: false, fn: async function (c) { try { await apiA('apiAtenderAlerta', b.dataset.at, leerForm(c.body).nota); c.cerrar(); self.render(el); } catch (e) { falla(e); } } }] });
+      };
+    });
+  }
+};
+
+/* ============= SEMÁFORO DE UMBRALES (v3.4) ============= */
+const Semaforo = {
+  col: ['#EAF3EE', '#F2C230', '#EF8A1F', '#C62828'], txt: ['#1B2A22', '#3A2A00', '#FFFFFF', '#FFFFFF'],
+  valor: function (x) { return String(x.valor).replace('.', ',') + (x.unidad === '%' ? ' %' : ' por planta'); },
+  chip: function (nivel, txt) { return '<span class="pill" style="background:' + this.col[nivel] + ';color:' + this.txt[nivel] + ';font-weight:700">' + esc(txt || ['Normal', 'Amarillo', 'Naranja', 'Rojo'][nivel]) + '</span>'; },
+  lista: function (alertas) {
+    const self = this;
+    return '<div class="tw"><table class="tbl"><thead><tr><th>Nivel</th><th>Indicador</th><th>Resultado</th><th>Valor base</th><th>Acción sugerida</th></tr></thead><tbody>' + alertas.map(function (x) {
+      return '<tr><td>' + self.chip(x.nivel) + '</td><td><b>' + esc(x.nombre) + '</b></td><td><b>' + esc(self.valor(x)) + '</b></td><td>' + esc(String(x.base).replace('.', ',')) + (x.unidad === '%' ? ' %' : '') + '</td><td class="small">' + (esc(x.accion) || '<span class="muted">–</span>') + '</td></tr>';
+    }).join('') + '</tbody></table></div><p class="small muted">Un indicador cambia de color cuando su resultado es igual o superior al valor base. La decisión de manejo la toma el responsable técnico.</p>';
+  },
+  // Cuadro resumen del monitoreo: todos los indicadores con su resultado; los que superan un umbral, con color.
+  cuadro: function (resumen) {
+    if (!resumen || !resumen.length) return '';
+    const self = this, graves = resumen.filter(function (x) { return x.nivel > 0; });
+    return '<h4 style="margin-top:6px">Resumen del monitoreo</h4>' + (graves.length ? self.lista(graves.sort(function (a, b) { return b.nivel - a.nivel; })) : '<p class="small muted">Ningún indicador superó un valor base' + (resumen.some(function (x) { return x.conUmbral; }) ? '.' : ' (todavía no hay umbrales definidos en «Umbrales de alerta»).') + '</p>') +
+      '<details style="margin:8px 0 14px"><summary class="small" style="cursor:pointer"><b>Ver todos los indicadores (' + resumen.length + ')</b></summary><div class="tw"><table class="tbl"><thead><tr><th>Indicador</th><th>Resultado</th><th>Nivel</th></tr></thead><tbody>' +
+      resumen.map(function (x) { return '<tr><td>' + esc(x.nombre) + '</td><td>' + esc(self.valor(x)) + '</td><td>' + (x.conUmbral ? self.chip(x.nivel) : '<span class="muted small">sin umbral</span>') + '</td></tr>'; }).join('') + '</tbody></table></div></details>';
+  }
+};
+
+Vistas.umbrales = {
+  cid: '',
+  async render(el, params) {
+    el.innerHTML = UI.cargando();
+    let cultivos;
+    try { cultivos = (await apiA('apiListar', 'cultivos')).filter(function (c) { return c.Activo === 'SI'; }); } catch (e) { el.innerHTML = ''; return falla(e); }
+    this.cultivos = cultivos; this.cid = (params && params.cultivoId) || this.cid || (cultivos[0] || {}).ID || '';
+    const self = this;
+    el.innerHTML = '<div class="hd"><div class="eyebrow">Administración</div><h1>Umbrales de alerta</h1><p class="lead">Defina, para cada indicador, desde qué valor se muestra en <b style="color:#B8860B">amarillo</b>, <b style="color:#EF8A1F">naranja</b> o <b style="color:#C62828">rojo</b> (resultado igual o superior). Puede anotar la acción sugerida para cada nivel. El sistema no trae valores cargados: los define la Estación.</p></div>' +
+      '<div class="card"><div class="f" style="max-width:320px"><label>Cultivo / técnica</label><select id="uc">' + opcionesSel(cultivos, this.cid) + '</select></div>' +
+      '<div class="banner info small">Los porcentajes se calculan sobre las plantas (o ramas) del monitoreo. «Por planta» es el promedio de un conteo. Naranja y rojo, al cerrar el monitoreo, generan una alerta y un correo; el amarillo solo se ve en pantalla e informe.</div><div id="ul"></div></div>';
+    $('#uc', el).onchange = function () { self.cid = this.value; self.cargar(); };
+    await this.cargar();
+  },
+  async cargar() {
+    const box = $('#ul'); if (!box || !this.cid) return;
+    box.innerHTML = UI.cargando();
+    let r; try { r = await apiA('apiListarUmbrales', this.cid); } catch (e) { box.innerHTML = ''; return falla(e); }
+    const self = this;
+    if (!r.hojaLista) { box.innerHTML = '<div class="banner warn">Falta preparar la hoja de umbrales. Quien administra el sistema debe ejecutar <b>actualizarV34</b> una vez desde el editor de Apps Script (ver el manual de instalación).</div>'; return; }
+    box.innerHTML = r.indicadores.length ? '<div class="tw"><table class="tbl"><thead><tr><th>Indicador</th><th>Unidad</th><th>Amarillo ≥</th><th>Naranja ≥</th><th>Rojo ≥</th><th></th></tr></thead><tbody>' + r.indicadores.map(function (i, n) {
+      const inp = function (k, v) { return '<td><input type="number" min="0" step="any" inputmode="decimal" data-k="' + k + '" data-n="' + n + '" value="' + esc(v) + '" style="width:84px"></td>'; };
+      return '<tr><td><b>' + esc(i.nombre) + '</b></td><td class="small">' + (i.unidad === '%' ? '% de presencia' : 'promedio por planta') + '</td>' + inp('Amarillo', i.amarillo) + inp('Naranja', i.naranja) + inp('Rojo', i.rojo) +
+        '<td><button class="btn sm out" data-ed="' + n + '">Acciones…</button> <button class="btn sm pri" data-gu="' + n + '">Guardar</button></td></tr>';
+    }).join('') + '</tbody></table></div>' : UI.vacio('Este cultivo no tiene variables activas que se puedan evaluar.');
+    const leer = function (n) { const o = { CultivoID: self.cid, key: r.indicadores[n].key, AccAmarillo: r.indicadores[n].accAmarillo, AccNaranja: r.indicadores[n].accNaranja, AccRojo: r.indicadores[n].accRojo }; $$('[data-n="' + n + '"]', box).forEach(function (i) { o[i.dataset.k] = i.value; }); return o; };
+    const guardar = async function (n, silencioso) { try { const d = leer(n); await apiA('apiGuardarUmbral', d); const i = r.indicadores[n]; i.amarillo = d.Amarillo; i.naranja = d.Naranja; i.rojo = d.Rojo; if (!silencioso) UI.toast('Guardado.', 'ok'); return true; } catch (e) { falla(e); return false; } };
+    $$('[data-gu]', box).forEach(function (b) { b.onclick = function () { guardar(+b.dataset.gu); }; });
+    $$('[data-ed]', box).forEach(function (b) {
+      b.onclick = function () {
+        const n = +b.dataset.ed, i = r.indicadores[n];
+        UI.modal({ titulo: 'Acción sugerida · ' + i.nombre, html: '<p class="small muted">Texto corto que se muestra y se envía por correo cuando el indicador alcanza cada nivel (por ejemplo: «evaluar pulverizar», «monitorear a los 7 días»). Es una sugerencia: decide el responsable técnico.</p>' +
+          '<div class="f"><label>Amarillo</label><input type="text" name="AccAmarillo" maxlength="200" value="' + esc(i.accAmarillo) + '"></div><div class="f"><label>Naranja</label><input type="text" name="AccNaranja" maxlength="200" value="' + esc(i.accNaranja) + '"></div><div class="f"><label>Rojo</label><input type="text" name="AccRojo" maxlength="200" value="' + esc(i.accRojo) + '"></div>',
+          botones: [{ txt: 'Cancelar' }, { txt: 'Guardar', cls: 'pri', cierra: false, fn: async function (c) { const d = leerForm(c.body); i.accAmarillo = d.AccAmarillo; i.accNaranja = d.AccNaranja; i.accRojo = d.AccRojo; if (await guardar(n)) c.cerrar(); } }] });
       };
     });
   }
@@ -1884,6 +1992,7 @@ Vistas.analisis = {
     const k = A.kpis;
     res.innerHTML = '<div class="kpis"><div class="kpi acc"><div class="n">' + k.monitoreos + '</div><div class="l">Monitoreos</div></div><div class="kpi"><div class="n">' + k.plantas + '</div><div class="l">Plantas relevadas</div></div>' +
       '<div class="kpi"><div class="n">' + k.lotes + '</div><div class="l">Lotes</div></div><div class="kpi"><div class="n">' + esc(A.cultivoNombre) + '</div><div class="l">Cultivo</div></div><div class="kpi"><div class="n" style="font-size:17px;padding-top:8px">' + fmtFecha(k.desde) + (k.hasta !== k.desde ? '<br>' + fmtFecha(k.hasta) : '') + '</div><div class="l">Período con datos</div></div></div>' +
+      (A.semaforo && A.semaforo.alertas.length ? '<div class="card" style="margin-top:14px"><h3>Alertas por umbral</h3>' + Semaforo.lista(A.semaforo.alertas) + '</div>' : '') +
       '<div class="row" style="margin:14px 0"><button class="btn pri" id="bpdf">📄 Generar informe PDF</button><button class="btn out" id="bkml">🌍 Exportar KML (Google Earth)</button><button class="btn out" id="bcsv">📊 Exportar datos (CSV)</button></div>' +
       '<div class="tabs" id="tabs"><button class="tab" data-t="resumen">Resumen</button><button class="tab" data-t="calor">Mapa de calor por lote</button><button class="tab" data-t="evol">Evolución</button><button class="tab" data-t="mapa">Mapa geográfico</button><button class="tab" data-t="mons">Monitoreos</button></div><div id="tabc"></div>';
     $$('#tabs .tab', res).forEach(function (t) { t.onclick = function () { self.tab = t.dataset.t; self.pintarTab(); }; });
@@ -2079,7 +2188,7 @@ Vistas.sistema = {
 /* Control de versión: si el sistema (servidor) es más nuevo que el programa guardado en este celular,
  * se avisa y se ofrece actualizar con un toque. No toca los datos pendientes de envío (están aparte). */
 const Version = {
-  actual: '3.3',
+  actual: '3.4',
   num: function (v) { return String(v || '0').split('.').map(function (x) { return parseInt(x, 10) || 0; }); },
   mayor: function (a, b) { const x = this.num(a), y = this.num(b); for (let k = 0; k < 4; k++) { if ((x[k] || 0) !== (y[k] || 0)) return (x[k] || 0) > (y[k] || 0); } return false; },
   revisar: function (i) {
