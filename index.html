@@ -1095,7 +1095,7 @@ Vistas.carga = {
     el.innerHTML = '<div class="hd"><div class="eyebrow">Cargar datos</div><h1>¿Qué lote va a monitorear?</h1><div class="muted small">App de campo v' + Version.actual + '</div><p class="lead">Elija quién monitorea, la fecha y el lote. Puede dejar el monitoreo abierto y volver cuando quiera.</p></div>' +
       '<div id="pendBanner"></div><div id="abiertos"></div><div class="card"><h3>1 · ¿Quién monitorea?</h3><div class="chips" id="cm"></div>' +
       '<div class="sep"></div><h3>2 · Fecha del monitoreo</h3><div style="max-width:220px"><input type="date" id="cf" value="' + C.fecha + '" max="' + C.cat.hoy + '"></div>' +
-      '<div id="ctec"></div><div class="sep"></div><h3>' + ((C.cat.tecnicas || []).length ? '4' : '3') + ' · Lote</h3><div class="chips" id="cs"></div><div class="f" style="margin:10px 0"><input type="search" id="cb" placeholder="Buscar lote o productor…"></div><div class="grid g2" id="cl"></div></div>';
+      '<div id="ctec"></div><div class="sep"></div><h3>3 · Lote</h3><div class="chips" id="cs"></div><div class="f" style="margin:10px 0"><input type="search" id="cb" placeholder="Buscar lote o productor…"></div><div class="grid g2" id="cl"></div></div>';
     const prob = Outbox.problemas().filter(function (x) { return x.owner === App.ses.email; }).length, pend = Red.pendientes().length - prob;
     let bn = '';
     if (C.cat.sinConexion) bn += '<div class="banner warn"><b>📵 Sin conexión.</b> Usando los lotes descargados' + (C.cat.bajado ? ' el ' + fmtFechaHora(new Date(C.cat.bajado).toISOString().slice(0, 16)) : '') + '. Lo que cargue se guarda en este celular y se envía solo cuando vuelva la señal.</div>';
@@ -1120,7 +1120,7 @@ Vistas.carga = {
       }).join('') : '<div class="empty" style="grid-column:1/-1">No hay lotes para mostrar. Un administrador puede agregarlos en «Lotes y mapa».</div>';
     };
     const pintarTec = function () {
-      const tecs = C.cat.tecnicas || [];
+      const tecs = []; // v3.5: la técnica RED se carga dentro del lote, no se elige acá
       $('#ctec', el).innerHTML = tecs.length ? '<div class="sep"></div><h3>3 · ¿Qué se va a monitorear?</h3><div class="chips"><button class="chip' + (!C.tecnica ? ' on' : '') + '" data-t="">Monitoreo normal del cultivo</button>' +
         tecs.map(function (t) { return '<button class="chip' + (C.tecnica === t.ID ? ' on' : '') + '" data-t="' + esc(t.ID) + '">' + esc(t.Nombre) + '</button>'; }).join('') + '</div>' +
         (C.tecnica ? '<div class="muted small" style="margin-top:6px">Se registra la técnica elegida sobre el lote que toque abajo (un registro por lote y fecha).</div>' : '') : '';
@@ -1183,10 +1183,10 @@ Vistas.carga = {
 
   /* ---------- Paso 2: grilla de plantas ---------- */
   async abrir(monId, pre) {
-    let mon = null, plantas = [];
+    let mon = null, plantas = [], tecnicas = null;
     const snap = Snap.leer(monId), loc = MonLocal.leer(monId);
     if (Red.enLinea() && !(pre && pre.local)) {
-      try { const r = await apiA('apiEstadoMonitoreo', monId); mon = r.monitoreo; plantas = r.plantas; Snap.guardar(monId, { monitoreo: mon, plantas: plantas }); }
+      try { const r = await apiA('apiEstadoMonitoreo', monId); mon = r.monitoreo; plantas = r.plantas; tecnicas = r.tecnicas || []; Snap.guardar(monId, { monitoreo: mon, plantas: plantas, tecnicas: tecnicas }); }
       catch (e) { if (e.tipo !== 'red' && !(e.tipo === 'negocio' && loc)) throw e; }
     }
     if (!mon) {
@@ -1194,7 +1194,8 @@ Vistas.carga = {
       if (!mon) throw { tipo: 'red', message: 'Ese monitoreo no está disponible sin conexión. Ábralo una vez con señal para dejarlo en el celular.' };
       plantas = snap ? snap.plantas : [];
     }
-    this.C.mon = mon; this.C.plantas = plantas; this.C.sel = null;
+    if (tecnicas === null) tecnicas = snap && snap.tecnicas ? snap.tecnicas : null;
+    this.C.mon = mon; this.C.plantas = plantas; this.C.sel = null; this.C.tecnicas = this.tecLigadas(mon, tecnicas);
     this.grilla();
     const self = this; this.destruir();
     this.timer = setInterval(function () { if (App.vista === 'carga' && !self.C.sel) self.refrescar(); }, 20000);
@@ -1203,9 +1204,25 @@ Vistas.carga = {
     if (!this.C || !this.C.mon || this.C.mon.local || !Red.enLinea()) return;
     try {
       const r = await apiA('apiEstadoMonitoreo', this.C.mon.MonitoreoID);
-      this.C.mon = r.monitoreo; this.C.plantas = r.plantas; Snap.guardar(r.monitoreo.MonitoreoID, { monitoreo: r.monitoreo, plantas: r.plantas });
+      this.C.mon = r.monitoreo; this.C.plantas = r.plantas; this.C.tecnicas = this.tecLigadas(r.monitoreo, r.tecnicas || []); Snap.guardar(r.monitoreo.MonitoreoID, { monitoreo: r.monitoreo, plantas: r.plantas, tecnicas: r.tecnicas || [] });
       if (!this.C.sel) this.grilla();
     } catch (e) { /* sin señal: se reintenta */ }
+  },
+  // Técnicas complementarias (RED + observaciones) que forman parte del monitoreo de este lote y su estado de carga.
+  tecLigadas(m, delServidor) {
+    const C = this.C;
+    if (!m || esTecnica(C, m)) return [];
+    const base = (delServidor && delServidor.length) ? delServidor : (C.cat.tecnicas || []).map(function (t) { return { tecnicaId: t.ID, nombre: t.Nombre, cargados: 0 }; });
+    return base.map(function (t) {
+      const id = MonLocal.id(m.LoteID, m.Fecha, t.tecnicaId), pend = Outbox.pendientes(id).length;
+      return { tecnicaId: t.tecnicaId, nombre: t.nombre, monitoreoId: id, cargados: (t.cargados || 0) + pend, enCola: pend };
+    });
+  },
+  idPrincipal(m) { const i = m.MonitoreoID.lastIndexOf('-T'); return i > 0 ? m.MonitoreoID.slice(0, i) : m.MonitoreoID; },
+  async abrirTecnica(tecId) {
+    const C = this.C, m = C.mon;
+    try { const mon = await this.iniciar(m.LoteID, m.Fecha, C.monSel || [], tecId); await this.abrir(mon.MonitoreoID, mon); }
+    catch (er) { falla(er); }
   },
   grilla(aviso) {
     const C = this.C, el = this.el, m = C.mon;
@@ -1221,18 +1238,29 @@ Vistas.carga = {
         : cola[n] ? '<button class="ptile queue" data-q="' + n + '">' + n + '<small>⏳ pendiente</small></button>'
           : '<button class="ptile pend" data-p="' + n + '">' + n + '</button>';
     }
-    el.innerHTML = '<div class="hd-row"><button class="btn sm out" id="volver">← Cambiar lote</button><div style="flex:1"><div class="eyebrow">' + fmtFecha(m.Fecha) + ' · ' + esc(m.SectorNombre) + '</div><h1 style="margin:0">' + esc(m.LoteNombre) + '</h1></div>' +
+    // v3.5: lista de lo que falta para poder cerrar el lote (plantas + técnica RED y observaciones)
+    const tecs = C.tecnicas || [];
+    const checklist = esTecnica(C, m) ? '' :
+      '<div class="card" style="margin-top:12px"><h3 style="margin-top:0">Para cerrar este lote</h3>' +
+      '<div class="scrow"><span class="pill ' + (hechasN >= total ? 'ok' : 'warn') + '"><span class="dot"></span>' + (hechasN >= total ? 'Plantas completas' : 'Faltan ' + (total - hechasN) + ' planta(s)') + '</span><span class="small muted">' + hechasN + ' de ' + total + '</span></div>' +
+      tecs.map(function (t) {
+        return '<div class="scrow"><span class="pill ' + (t.cargados ? 'ok' : 'warn') + '"><span class="dot"></span>' + (t.cargados ? 'Cargado' + (t.enCola ? ' (pendiente de envío)' : '') : 'Falta cargar') + '</span><b>' + esc(t.nombre) + ' y observaciones del lote</b>' +
+          '<button class="btn sm ' + (t.cargados ? 'out' : 'pri') + '" data-tec="' + esc(t.tecnicaId) + '">' + (t.cargados ? 'Ver o revisar' : 'Cargar ahora') + '</button></div>';
+      }).join('') +
+      '<p class="small muted" style="margin:6px 0 0">Floración, brotación, pulverizado, poda, rastra y siembra de pasturas se cargan una sola vez por lote dentro de este bloque. Cuando todo esté completo, avise a un administrador para cerrar el monitoreo.</p></div>';
+    el.innerHTML = '<div class="hd-row"><button class="btn sm out" id="volver">' + (esTecnica(C, m) ? '← Volver al lote' : '← Cambiar lote') + '</button><div style="flex:1"><div class="eyebrow">' + fmtFecha(m.Fecha) + ' · ' + esc(m.SectorNombre) + '</div><h1 style="margin:0">' + esc(m.LoteNombre) + '</h1></div>' +
       '<button class="btn sm sec" id="dg">📌 Datos generales</button><button class="btn sm out" id="act">↻ Actualizar</button></div>' +
       (aviso ? '<div class="banner ok">' + aviso + '</div>' : '') +
       (m.local ? '<div class="banner warn">📵 Este monitoreo se inició sin señal: todavía está solo en este celular y se creará en el sistema al enviar la primera planta.</div>' : (!Red.enLinea() ? '<div class="banner warn">📵 Sin conexión: puede seguir cargando. Se envía solo cuando vuelva la señal.</div>' : '')) +
       '<div class="card"><div class="row"><b>' + hechasN + ' de ' + total + (esTecnica(C, m) ? ' registro(s) cargado(s)' : ' plantas cargadas') + '</b><span class="muted small right">Monitorean: ' + esc(m.Monitoreadores) + '</span></div>' +
       '<div class="prog" style="margin:10px 0 14px"><i style="width:' + pct + '%"></i></div>' +
       '<p class="small muted" style="margin:0 0 12px">Toque una planta para cargarla. Las verdes ya fueron cargadas (por usted o por otra persona) y no se pueden volver a editar: si hay un error, un administrador la corrige.</p>' +
-      '<div class="ptiles">' + tiles + '<button class="ptile" id="otra" style="font-size:13px;font-family:Inter,sans-serif">+ otra<br>planta</button></div></div>';
-    $('#volver', el).onclick = function () { Vistas.carga.selector(); };
+      '<div class="ptiles">' + tiles + (esTecnica(C, m) ? '' : '<button class="ptile" id="otra" style="font-size:13px;font-family:Inter,sans-serif">+ otra<br>planta</button>') + '</div></div>' + checklist;
+    $('#volver', el).onclick = function () { if (esTecnica(C, m)) Vistas.carga.abrir(Vistas.carga.idPrincipal(m)); else Vistas.carga.selector(); };
+    $$('[data-tec]', el).forEach(function (b) { b.onclick = function () { Vistas.carga.abrirTecnica(b.dataset.tec); }; });
     $('#act', el).onclick = function () { Vistas.carga.refrescar().then(function () { UI.toast('Actualizado.'); }); };
     $('#dg', el).onclick = function () { abrirDatosGenerales(C.mon, function () { Vistas.carga.refrescar(); }); };
-    $('#otra', el).onclick = function () {
+    if ($('#otra', el)) $('#otra', el).onclick = function () {
       const c = UI.modal({ titulo: 'Cargar otra planta', html: '<div class="f"><label>Número de planta</label><input type="number" min="1" max="500" inputmode="numeric" name="n" value="' + (max + 1) + '"></div>',
         botones: [{ txt: 'Cancelar' }, { txt: 'Abrir', cls: 'pri', fn: function (cc) { const n = parseInt(leerForm(cc.body).n, 10); if (!n || n < 1 || n > 500) { UI.toast('Número de planta inválido.', 'bad'); return false; } Vistas.carga.planta(n); } }] });
     };
@@ -1267,8 +1295,12 @@ Vistas.carga = {
       const sig = function () { const hechas = {}; C.plantas.forEach(function (p) { hechas[p.planta] = 1; }); Outbox.pendientes(m.MonitoreoID).forEach(function (x) { hechas[x.planta] = 1; }); for (let i = 1; i <= m.PlantasPrevistas; i++) if (!hechas[i]) return i; return null; };
       const seguir = function (msg) {
         const prox = sig(); C.sel = null;
+        if (esTecnica(C, m)) { UI.toast(msg + ' Vuelve al lote.', 'ok'); Vistas.carga.abrir(Vistas.carga.idPrincipal(m)); return; }
         if (prox) { UI.toast(msg, 'ok'); Vistas.carga.planta(prox); }
-        else { Vistas.carga.grilla('🎉 <b>Completó todas las plantas previstas.</b> Revise los «Datos generales» del lote y avise a un administrador para cerrar el monitoreo.'); }
+        else {
+          const falta = (C.tecnicas || []).filter(function (t) { return !t.cargados; });
+          Vistas.carga.grilla(falta.length ? '🎉 <b>Completó todas las plantas previstas.</b> Ahora falta cargar: <b>' + falta.map(function (t) { return esc(t.nombre) + ' y observaciones'; }).join(', ') + '</b>.' : '🎉 <b>Lote completo.</b> Revise los «Datos generales» del lote y avise a un administrador para cerrar el monitoreo.');
+        }
       };
       try {
         if (!Red.enLinea() || m.local) throw { tipo: 'red' };
@@ -1343,6 +1375,13 @@ Vistas.monitoreos = {
         (abierto ? '<button class="btn sm pri" id="cerrar">Cerrar y enviar informe</button>' : '<button class="btn sm out" id="reabrir">Reabrir</button>' + (m.InformeID ? '<button class="btn sm sec" id="infor">⬇ Descargar informe</button>' : '')) + '</div>' +
         (m.Estado === 'Cerrado' ? '<p class="small muted">Cerrado por ' + esc(m.CerradoPor) + ' el ' + fmtFechaHora(m.FechaCierre) + (m.InformeEnviadoA ? ' · informe enviado a ' + esc(m.InformeEnviadoA) : '') + '</p>' : '') +
         Semaforo.cuadro(r.resumen) +
+        (r.tecnicas || []).map(function (t) {
+          return '<div class="card" style="margin:10px 0;background:#F6FAF7"><h4 style="margin-top:0">' + esc(t.nombre) + ' y observaciones del lote ' +
+            (t.cargados ? '<span class="pill ok"><span class="dot"></span>Cargado</span>' : '<span class="pill warn"><span class="dot"></span>Falta cargar</span>') + '</h4>' +
+            (t.cargados ? '<p class="small muted" style="margin:0 0 8px">Cargado por ' + esc(t.por) + '</p><div class="tw"><table class="tbl"><tbody>' +
+              t.filas.map(function (x) { return '<tr><td>' + esc(x.etiqueta) + '</td><td><b>' + esc(x.valor) + '</b></td></tr>'; }).join('') + '</tbody></table></div>' +
+              Semaforo.cuadro(t.resumen) + (t.registroId ? '<button class="btn sm sec" data-fixt="' + esc(t.registroId) + '">Corregir</button>' : '') : '<p class="small muted" style="margin:0">Todavía no se cargó. Sin estos datos no se puede cerrar el lote (salvo cierre con motivo).</p>') + '</div>';
+        }).join('') +
         '<h4>Plantas cargadas (' + r.registros.length + ' de ' + m.PlantasPrevistas + ')</h4>' +
         (r.registros.length ? '<div class="tw"><table class="tbl"><thead><tr><th>Planta</th><th>Cargada por</th><th>Fecha y hora</th><th>Corrección</th><th></th></tr></thead><tbody>' +
           r.registros.map(function (g) {
@@ -1353,7 +1392,14 @@ Vistas.monitoreos = {
           '<p class="small muted">' + mp.cats.map(function (c) { return c.corto + ' = ' + c.nombre; }).join(' · ') + '</p>' : '');
       const q = function (s) { return ctl.q(s); };
       q('#dgb').onclick = function () { abrirDatosGenerales(m, pintar); };
-      if (q('#cerrar')) q('#cerrar').onclick = function () { self.cerrar(m, r.registros.length, ctl, pintar); };
+      if (q('#cerrar')) q('#cerrar').onclick = function () { self.cerrar(m, r.registros.length, ctl, pintar, r.tecnicas || []); };
+      ctl.qa('[data-fixt]').forEach(function (b) {
+        b.onclick = async function () {
+          const t = (r.tecnicas || []).filter(function (x) { return x.registroId === b.dataset.fixt; })[0];
+          if (!t) return;
+          try { const rt = await apiA('apiDetalleMonitoreo', t.monitoreoId); self.corregir(rt.registros.filter(function (x) { return x.registroId === b.dataset.fixt; })[0], rt.monitoreo, pintar, rt.variables); } catch (e) { falla(e); }
+        };
+      });
       if (q('#reabrir')) q('#reabrir').onclick = async function () {
         if (!(await UI.confirmar('¿Reabrir este monitoreo? Volverá a admitir cargas de plantas.', { si: 'Reabrir' }))) return;
         try { await apiA('apiReabrirMonitoreo', id); UI.toast('Monitoreo reabierto.', 'ok'); pintar(); self.cargar(); } catch (e) { falla(e); }
@@ -1376,23 +1422,36 @@ Vistas.monitoreos = {
     FormPlanta.montar($('#fpc', c.el), s, vars, {});
   },
 
-  cerrar(m, nPlantas, padre, alTerminar) {
-    const faltan = Math.max(0, m.PlantasPrevistas - nPlantas);
+  cerrar(m, nPlantas, padre, alTerminar, tecnicas) {
+    const faltan = Math.max(0, m.PlantasPrevistas - nPlantas), sinTec = (tecnicas || []).filter(function (t) { return !t.cargados; });
     const c = UI.modal({ titulo: 'Cerrar monitoreo', html:
       '<p><b>' + esc(m.LoteNombre) + '</b> · ' + fmtFecha(m.Fecha) + '<br><span class="muted">' + nPlantas + ' de ' + m.PlantasPrevistas + ' plantas cargadas.</span></p>' +
-      (faltan ? '<div class="banner warn">Faltan <b>' + faltan + '</b> planta(s) por cargar. Si cierra ahora, el informe se calcula con las plantas existentes.</div>' : '') +
+      ((faltan || sinTec.length) ? '<div class="banner warn"><b>Este lote está incompleto.</b> ' + (faltan ? 'Faltan ' + faltan + ' planta(s). ' : '') + sinTec.map(function (t) { return 'Falta «' + esc(t.nombre) + '» y las observaciones. '; }).join('') + 'El sistema no deja cerrar así: completar la carga, o cerrar con un motivo que quedará registrado.</div>' : '') +
       '<p class="small muted">Al cerrar, se bloquea la carga, se genera el informe (con mapas de calor) y se guarda en Drive, en la carpeta del año y mes.</p>' +
       '<div class="f"><label>Correo del Jefe de Sector / Proyecto' + (m.JefeNombre ? ' (' + esc(m.JefeNombre) + ')' : '') + '</label><input type="email" name="correo" value="' + esc(m.JefeEmail || '') + '" placeholder="jefe@inta.gob.ar">' +
       '<div class="ay">Déjelo vacío si no quiere enviar el informe por correo ahora.</div></div>',
       botones: [{ txt: 'Cancelar' }, { txt: 'Cerrar y generar informe', cls: 'pri', cierra: false, fn: async function (cc) {
         const correo = leerForm(cc.body).correo.trim();
-        cc.body.innerHTML = UI.cargando('Generando informe… puede tardar unos segundos'); cc.el.querySelector('.mf').remove();
+        cc.body.innerHTML = UI.cargando('Comprobando…'); cc.el.querySelector('.mf').remove();
+        const hacer = async function (forzar) {
         try {
-          const r = await apiA('apiCerrarMonitoreo', m.MonitoreoID, correo);
+          cc.body.innerHTML = UI.cargando('Generando informe… puede tardar unos segundos');
+          const r = await apiA('apiCerrarMonitoreo', m.MonitoreoID, correo, forzar || null);
+          if (r.bloqueado) {
+            cc.body.innerHTML = '<div class="banner bad"><b>No se puede cerrar todavía.</b><ul style="margin:6px 0 0 18px">' + r.faltantes.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>' +
+              '<p class="small muted">Lo normal es completar la carga y cerrar después. Si no se puede completar (por ejemplo, una planta se perdió), un administrador puede cerrar igual indicando el motivo: queda registrado con su nombre.</p>' +
+              '<div class="f"><label>Motivo del cierre con faltantes</label><input type="text" id="mot" maxlength="200" placeholder="Ej.: la planta 7 se perdió por helada"></div>' +
+              '<div class="row" style="gap:8px;margin-top:10px"><button class="btn out" id="bc">Volver</button><button class="btn pri" id="bf">Cerrar igualmente</button></div>';
+            cc.q('#bc').onclick = function () { cc.cerrar(); };
+            cc.q('#bf').onclick = function () { const mo = cc.q('#mot').value.trim(); if (mo.length < 5) { UI.toast('Escriba el motivo (mínimo 5 letras).', 'bad'); return; } hacer({ motivo: mo }); };
+            return;
+          }
           cc.body.innerHTML = '<div class="center"><div style="font-size:42px">✅</div><h3>Monitoreo cerrado</h3><p>' + (r.enviado ? 'Informe enviado a <b>' + esc(r.enviado) + '</b>.' : 'Informe generado.') + '<br><span class="muted small">Guardado en Drive (Informes / año / mes).</span></p>' +
             (r.aviso ? '<div class="banner warn">' + esc(r.aviso) + '</div>' : '') + (r.umbrales ? '<div class="banner bad"><b>' + r.umbrales + '</b> indicador(es) superaron un umbral naranja o rojo: quedaron en «Alertas» y se avisó por correo.</div>' : '') + '<div class="row" style="justify-content:center"><button class="btn sec" id="bj">⬇ Descargar informe</button><button class="btn pri" id="bok">Listo</button></div></div>';
           cc.q('#bj').onclick = function () { bajarArchivo(r.informeId); }; cc.q('#bok').onclick = function () { cc.cerrar(); alTerminar(); Vistas.monitoreos.cargar(); };
         } catch (e) { falla(e); cc.cerrar(); }
+        };
+        hacer(null);
       } }] });
   }
 };
@@ -2188,7 +2247,7 @@ Vistas.sistema = {
 /* Control de versión: si el sistema (servidor) es más nuevo que el programa guardado en este celular,
  * se avisa y se ofrece actualizar con un toque. No toca los datos pendientes de envío (están aparte). */
 const Version = {
-  actual: '3.4',
+  actual: '3.5',
   num: function (v) { return String(v || '0').split('.').map(function (x) { return parseInt(x, 10) || 0; }); },
   mayor: function (a, b) { const x = this.num(a), y = this.num(b); for (let k = 0; k < 4; k++) { if ((x[k] || 0) !== (y[k] || 0)) return (x[k] || 0) > (y[k] || 0); } return false; },
   revisar: function (i) {
