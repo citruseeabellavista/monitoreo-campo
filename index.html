@@ -885,6 +885,24 @@ const FormPlanta = {
     if (v.Tipo === 'selconteo') return !!x && typeof x === 'object' && Object.keys(x).some(function (k) { return Number(x[k]) > 0; });
     return Number(x) > 0;
   },
+  // Variables de «Sí/No» o «Ninguno» que quedaron sin responder (para exigir el «No» explícito).
+  sinResponder(vars, s) {
+    const self = this;
+    return vars.filter(function (v) {
+      const x = s.datos[v.ID];
+      if (v.Tipo === 'accion') return !(x && x.o);
+      if (v.Tipo === 'selconteo') return !(x && typeof x === 'object' && (x.No !== undefined || Object.keys(x).some(function (k) { return Number(x[k]) > 0; })));
+      return false;
+    }).map(function (v) { return v.Etiqueta; });
+  },
+  // «Todo No / 0»: marca la opción de ausencia en las acciones, «Ninguno» en las selecciones y deja los conteos en 0.
+  todoNo(vars, s) {
+    const self = this;
+    vars.forEach(function (v) {
+      if (v.Tipo === 'accion') { const au = self.ausentes(self.opciones(v)); if (au.length) s.datos[v.ID] = { o: au[0], f: '' }; }
+      else if (v.Tipo === 'selconteo') s.datos[v.ID] = { No: 0 };
+    });
+  },
   completar(vars, datos) { const b = this.vacio(vars).datos; Object.keys(datos || {}).forEach(function (k) { if (k in b) b[k] = datos[k]; }); return b; },
   tg(on, attrs, off, cls) { return '<button type="button" class="tg ' + (cls || '') + (on ? ' on' : '') + '" ' + attrs + '>' + (on ? 'X' : off) + '</button>'; },
   critico(v, s) {
@@ -896,7 +914,7 @@ const FormPlanta = {
     const p = this.info(v, plagas);
     return '<h4>' + esc(v.Etiqueta) + (v.critica ? ' <span class="pill dan">⚠ alerta</span>' : '') +
       (p ? ' <button type="button" class="linkbtn" data-info="' + esc(v.PlagaID) + '">ℹ Cómo reconocerla</button>' : '') +
-      (v.Ayuda ? '<small>' + esc(v.Ayuda) + '</small>' : '') + '</h4>';
+      (v.Ayuda ? '<small>' + esc(String(v.Ayuda).replace('Si no capturó, no marque nada.', 'Si no capturó nada, toque «Ninguno».')) + '</small>' : '') + '</h4>';
   },
   bloque(v, s, plagas) {
     const self = this, x = s.datos[v.ID];
@@ -930,7 +948,7 @@ const FormPlanta = {
         const on = sel[q.c] !== undefined;
         return '<div class="scrow"><button type="button" class="chip' + (on ? ' on' : '') + '" data-sc="' + esc(v.ID) + '" data-v="' + esc(q.c) + '">' + esc(q.l) + '</button>' +
           (on ? '<div class="stp" style="width:170px"><button type="button" data-sd="-1" data-sid="' + esc(v.ID) + '" data-sv="' + esc(q.c) + '">−</button><input type="number" min="0" inputmode="numeric" data-sn="' + esc(v.ID) + '" data-sv="' + esc(q.c) + '" value="' + (Number(sel[q.c]) || 0) + '"><button type="button" data-sd="1" data-sid="' + esc(v.ID) + '" data-sv="' + esc(q.c) + '">+</button></div>' : '') + '</div>';
-      }).join('') + '<div class="muted small">Marque lo que encontró y anote cuántos. Si no encontró nada, no marque nada.</div>';
+      }).join('') + '<div class="scrow"><button type="button" class="chip' + (sel.No !== undefined ? ' on' : '') + '" data-sno="' + esc(v.ID) + '">Ninguno</button></div><div class="muted small">Marque lo que encontró y anote cuántos. Si no encontró nada, toque «Ninguno» (así queda registrado que no hubo).</div>';
     } else if (v.Tipo === 'presencia') {
       h = this.titulo(v, s, plagas) + '<button type="button" class="tg big' + (x ? ' on' : '') + '" data-pres="' + esc(v.ID) + '">' + esc(v.Etiqueta) + ' · ' + (x ? 'SÍ' : 'No') + '</button>';
     } else if (v.Tipo === 'conteo') {
@@ -967,6 +985,8 @@ const FormPlanta = {
         const lista = [''].concat(c.o.map(function (o) { return o.c; })), sig = lista[(lista.indexOf(arr[r]) + 1) % lista.length];
         arr[r] = sig; mo.classList.toggle('on', !!sig); mo.textContent = sig || '–'; aviso(); return;
       }
+      const sno = e.target.closest('[data-sno]');
+      if (sno) { const id = sno.dataset.sno, cur = s.datos[id] && typeof s.datos[id] === 'object' && !Array.isArray(s.datos[id]) ? s.datos[id] : {}; s.datos[id] = cur.No !== undefined ? {} : { No: 0 }; repintar(id); return; }
       const ac = e.target.closest('[data-ac]'), sc = e.target.closest('[data-sc]'), sd = e.target.closest('[data-sd]');
       if (ac) {
         const id = ac.dataset.ac, cod = ac.dataset.v, v = buscar(id), prev = s.datos[id] && s.datos[id].o ? s.datos[id] : { o: '', f: '' };
@@ -976,11 +996,13 @@ const FormPlanta = {
       }
       if (sc) {
         const id = sc.dataset.sc, cod = sc.dataset.v, cur = s.datos[id] && typeof s.datos[id] === 'object' && !Array.isArray(s.datos[id]) ? Object.assign({}, s.datos[id]) : {};
+        delete cur.No;
         if (cur[cod] !== undefined) delete cur[cod]; else cur[cod] = 1;
         s.datos[id] = cur; repintar(id); return;
       }
       if (sd) {
         const id = sd.dataset.sid, cod = sd.dataset.sv, cur = Object.assign({}, s.datos[id] || {}), n = Math.max(0, Math.min(9999, (Number(cur[cod]) || 0) + parseInt(sd.dataset.sd, 10)));
+        delete cur.No;
         if (n <= 0) delete cur[cod]; else cur[cod] = n;
         s.datos[id] = cur; repintar(id); return;
       }
@@ -1004,7 +1026,7 @@ const FormPlanta = {
     el.oninput = function (e) {
       const t = e.target;
       if (t.matches('[data-mn]')) { s.datos[t.dataset.mn][+t.dataset.c][+t.dataset.r] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0)); return; }
-      if (t.matches('[data-sn]')) { const cur = Object.assign({}, s.datos[t.dataset.sn] || {}); cur[t.dataset.sv] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0)); s.datos[t.dataset.sn] = cur; return; }
+      if (t.matches('[data-sn]')) { const cur = Object.assign({}, s.datos[t.dataset.sn] || {}); delete cur.No; cur[t.dataset.sv] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0)); s.datos[t.dataset.sn] = cur; return; }
       if (t.matches('[data-af]')) { const cur = Object.assign({ o: '', f: '' }, s.datos[t.dataset.af] || {}); cur.f = /^\d{4}-\d{2}-\d{2}$/.test(t.value) ? t.value : ''; s.datos[t.dataset.af] = cur; return; }
       if (t.matches('.stp input[data-n]')) s.datos[t.dataset.n] = Math.max(0, Math.min(9999, parseInt(t.value, 10) || 0));
       else if (t.matches('[data-obs]')) s.observaciones = t.value;
@@ -1221,7 +1243,11 @@ Vistas.carga = {
   idPrincipal(m) { const i = m.MonitoreoID.lastIndexOf('-T'); return i > 0 ? m.MonitoreoID.slice(0, i) : m.MonitoreoID; },
   async abrirTecnica(tecId) {
     const C = this.C, m = C.mon;
-    try { const mon = await this.iniciar(m.LoteID, m.Fecha, C.monSel || [], tecId); await this.abrir(mon.MonitoreoID, mon); }
+    try {
+      const mon = await this.iniciar(m.LoteID, m.Fecha, C.monSel || [], tecId); await this.abrir(mon.MonitoreoID, mon);
+      // La RED se hace en el lote: si todavía no está cargada, se abre directo el formulario completo.
+      if (!this.C.plantas.length && !Outbox.pendientes(mon.MonitoreoID).length) this.planta(1);
+    }
     catch (er) { falla(er); }
   },
   grilla(aviso) {
@@ -1280,16 +1306,19 @@ Vistas.carga = {
     C.sel = n; this.destruir();
     const vars = cul.variables, plagas = {}; (C.cat.plagas || []).forEach(function (p) { plagas[p.ID] = p; });
     const s = FormPlanta.vacio(vars);
-    el.innerHTML = '<div class="hd-row"><button class="btn sm out" id="atras">← Volver a las plantas</button><div style="flex:1"><div class="eyebrow">' + esc(m.LoteNombre) + ' · ' + fmtFecha(m.Fecha) + (esTecnica(C, m) ? ' · ' + esc(m.CultivoNombre) : '') + '</div><h1 style="margin:0">' + (esTecnica(C, m) ? 'Registro del lote' : 'Planta ' + n) + '</h1></div></div>' +
-      '<div class="card"><div id="fp"></div><div class="savebar"><button class="btn sec lg" id="sinnov">✔ Sin novedad</button><button class="btn pri lg" id="guardar">Guardar planta →</button></div></div>';
+    el.innerHTML = '<div class="hd-row"><button class="btn sm out" id="atras">' + (esTecnica(C, m) ? '← Volver al lote' : '← Volver a las plantas') + '</button><div style="flex:1"><div class="eyebrow">' + esc(m.LoteNombre) + ' · ' + fmtFecha(m.Fecha) + (esTecnica(C, m) ? ' · ' + esc(m.CultivoNombre) : '') + '</div><h1 style="margin:0">' + (esTecnica(C, m) ? 'Registro del lote' : 'Planta ' + n) + '</h1></div></div>' +
+      '<div class="card"><div id="fp"></div><div class="savebar"><button class="btn sec lg" id="sinnov">' + (esTecnica(C, m) ? '✔ Todo «No» / 0' : '✔ Sin novedad') + '</button><button class="btn pri lg" id="guardar">' + (esTecnica(C, m) ? 'Guardar registro →' : 'Guardar planta →') + '</button></div></div>';
     const fp = $('#fp', el); FormPlanta.montar(fp, s, vars, plagas);
     $('#atras', el).onclick = async function () {
       if (FormPlanta.resumen(s) > 0 && !(await UI.confirmar('Tiene datos sin guardar en esta planta. ¿Salir igual?', { si: 'Salir', no: 'Seguir cargando', peligro: true }))) return;
-      C.sel = null; Vistas.carga.grilla(); Vistas.carga.refrescar();
+      C.sel = null;
+      if (esTecnica(C, m)) { Vistas.carga.abrir(Vistas.carga.idPrincipal(m)); return; }
+      Vistas.carga.grilla(); Vistas.carga.refrescar();
       Vistas.carga.timer = setInterval(function () { if (App.vista === 'carga' && !C.sel) Vistas.carga.refrescar(); }, 20000);
     };
-    $('#sinnov', el).onclick = function () { const obs = s.observaciones; Object.assign(s, FormPlanta.vacio(vars), { observaciones: obs }); FormPlanta.montar(fp, s, vars, plagas); UI.toast('Todo en cero para esta planta.'); };
+    $('#sinnov', el).onclick = function () { const obs = s.observaciones; Object.assign(s, FormPlanta.vacio(vars), { observaciones: obs }); if (esTecnica(C, m)) FormPlanta.todoNo(vars, s); FormPlanta.montar(fp, s, vars, plagas); UI.toast(esTecnica(C, m) ? 'Todo en «No» / 0. Cambie lo que sí hubo.' : 'Todo en cero para esta planta.'); };
     $('#guardar', el).onclick = async function () {
+      if (esTecnica(C, m)) { const falta = FormPlanta.sinResponder(vars, s); if (falta.length) { UI.toast('Falta responder: ' + falta.join(', ') + '. Si no hubo, elija «No» o «Ninguno».', 'bad'); return; } }
       const b = this; b.disabled = true;
       const payload = Object.assign({ monitoreoId: m.MonitoreoID, clientId: uid(), planta: n }, JSON.parse(JSON.stringify(s)));
       const sig = function () { const hechas = {}; C.plantas.forEach(function (p) { hechas[p.planta] = 1; }); Outbox.pendientes(m.MonitoreoID).forEach(function (x) { hechas[x.planta] = 1; }); for (let i = 1; i <= m.PlantasPrevistas; i++) if (!hechas[i]) return i; return null; };
@@ -2247,7 +2276,7 @@ Vistas.sistema = {
 /* Control de versión: si el sistema (servidor) es más nuevo que el programa guardado en este celular,
  * se avisa y se ofrece actualizar con un toque. No toca los datos pendientes de envío (están aparte). */
 const Version = {
-  actual: '3.5',
+  actual: '3.6',
   num: function (v) { return String(v || '0').split('.').map(function (x) { return parseInt(x, 10) || 0; }); },
   mayor: function (a, b) { const x = this.num(a), y = this.num(b); for (let k = 0; k < 4; k++) { if ((x[k] || 0) !== (y[k] || 0)) return (x[k] || 0) > (y[k] || 0); } return false; },
   revisar: function (i) {

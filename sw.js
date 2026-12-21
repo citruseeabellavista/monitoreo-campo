@@ -5,7 +5,7 @@
  * Así la app se actualiza sola y nunca deja de abrir en el campo.
  * Las llamadas al sistema (Google Apps Script) nunca pasan por acá.
  * Para forzar una actualización en todos los celulares, cambie el número de VERSION. */
-const VERSION = 'campo-v3.5';
+const VERSION = 'campo-v3.6';
 const BASICOS = ['./', './index.html', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const ESPERA_MS = 3500;
 
